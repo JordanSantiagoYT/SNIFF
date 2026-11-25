@@ -323,7 +323,7 @@ impl App {
                     .add_filter("FL Studio project/score", &["flp", "fsc"])
                     .pick_file()
                 else { return };
-                self.output = Some(path.with_extension("json"));
+                self.output = Some(path.with_extension(self.preset.output_format.extension()));
                 self.inspect_first(&path.clone());
                 self.inputs = match mode {
                     ConversionMode::Single => PipelineInputs::Single(Some(path)),
@@ -341,7 +341,7 @@ impl App {
                         self.output = if mode == ConversionMode::Batch {
                             first.parent().map(|p| p.to_path_buf())
                         } else {
-                            Some(first.with_extension("json"))
+                            Some(first.with_extension(self.preset.output_format.extension()))
                         };
                     }
                 }
@@ -367,7 +367,7 @@ impl App {
                         self.output = if matches!(self.inputs, PipelineInputs::Batch(_)) {
                             new_first.parent().map(|p| p.to_path_buf())
                         } else {
-                            Some(new_first.with_extension("json"))
+                            Some(new_first.with_extension(self.preset.output_format.extension()))
                         };
                     } else {
                         self.patterns.clear();
@@ -393,7 +393,7 @@ impl App {
         if let Some(first_path) = self.inputs.primary() {
             self.output = match self.inputs.mode() {
                 ConversionMode::Batch => first_path.parent().map(|p| p.to_path_buf()),
-                _ => Some(first_path.with_extension("json")),
+                _ => Some(first_path.with_extension(self.preset.output_format.extension())),
             };
         }
     }
@@ -670,7 +670,7 @@ impl eframe::App for App {
                             if paths.is_empty() {
                                 ui.label("No inputs selected.");
                             } else {
-                                // Cap the visible list at ~7 rows; scrollable if more are added.
+                                // Cap the visible list at ~8 rows; scrollable if more are added.
                                 egui::ScrollArea::vertical()
                                     .id_salt("input_list_scroll")
                                     .max_height(ui.text_style_height(&egui::TextStyle::Body) * 7.5)
@@ -700,15 +700,23 @@ impl eframe::App for App {
                     }
                     ui.horizontal(|ui| {
                         let is_batch = matches!(self.inputs, PipelineInputs::Batch(_));
-                        let out_label = if is_batch { "Output folder..." } else { "Output JSON..." };
+                        let is_bin = self.preset.output_format != converter::OutputFormat::Json;
+                        let out_label = match (is_batch, is_bin) {
+                            (true, _) => "Output folder...",
+                            (false, true) => "Output Chart.bin...",
+                            (false, false) => "Output JSON...",
+                        };
                         if ui.add_enabled(!self.converting, egui::Button::new(out_label)).clicked() {
                             if is_batch {
                                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
                                     self.output = Some(path);
                                 }
                             } else if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("JSON", &["json"])
-                                .set_file_name("chart.json")
+                                .add_filter(
+                                    if is_bin { "Chart binary" } else { "JSON" },
+                                    &[self.preset.output_format.extension()],
+                                )
+                                .set_file_name(if is_bin { "Chart.bin" } else { "chart.json" })
                                 .save_file()
                             {
                                 self.output = Some(path);
@@ -780,6 +788,26 @@ impl eframe::App for App {
                         ui.checkbox(&mut self.preset.trim_sustains, "Trim sustain lengths to whole steps");
                         ui.checkbox(&mut self.preset.pretty_json, "Pretty Print JSON");
                         ui.checkbox(&mut self.preset.split_metadata, "Write metadata to a separate file");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Output format");
+                        for (label, format) in [
+                            ("JSON",           converter::OutputFormat::Json),
+                            ("Chart.bin v5",   converter::OutputFormat::ChartBin),
+                            ("Chart.bin v4",   converter::OutputFormat::ChartBinV4),
+                            ("Chart.bin v3",   converter::OutputFormat::ChartBinV3),
+                        ] {
+                            if ui.selectable_label(self.preset.output_format == format, label).clicked()
+                                && self.preset.output_format != format
+                            {
+                                self.preset.output_format = format;
+                                if !matches!(self.inputs, PipelineInputs::Batch(_)) {
+                                    if let Some(out) = self.output.as_mut() {
+                                        out.set_extension(format.extension());
+                                    }
+                                }
+                            }
+                        }
                     });
 
                     ui.horizontal(|ui| {

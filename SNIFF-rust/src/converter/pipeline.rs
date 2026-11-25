@@ -29,6 +29,7 @@ use super::{
     },
     flp::{is_fsc, parse_fsc, parse_flp, PITCH_ALT_ANIM, PITCH_BPM_CHANGE, PITCH_MUST_HIT_FALSE, PITCH_MUST_HIT_TRUE},
     inspect::{find_difficulty_patterns, inspect},
+    chart_bin::write_chart_bin,
     types::{ConversionMode, ConversionPreset, Progress, Stats, PROGRESS_BATCH},
 };
 
@@ -317,7 +318,7 @@ pub fn convert_file(
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("chart");
-                let out_path = output.join(format!("{stem}.json"));
+                let out_path = output.join(format!("{stem}.{}", preset.output_format.extension()));
                 let song = song_name_from(preset, path);
                 let stats = convert_chart(
                     project.notes, project.ppq, preset, &song,
@@ -472,6 +473,30 @@ fn convert_chart(
         preset.sustain_threshold_steps,
         &preset.bpm_changes,
     )?;
+
+    if let Some(version) = preset.output_format.bin_version() {
+        progress(Progress::Stage("Writing Chart.bin"));
+        let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("chart");
+        let ext = output.extension().and_then(|s| s.to_str()).unwrap_or("bin");
+        let path = output.with_file_name(format!("{stem}{difficulty_suffix}.{ext}"));
+        let written = write_chart_bin(&path, &mut sections, version, progress)?;
+        let mut warnings = String::new();
+        if split_threshold.is_some() || preset.split_metadata {
+            warnings.push_str(" Note: split options do not apply to Chart.bin output.");
+        }
+        if version < 5 {
+            warnings.push_str(&format!(
+                " Note: Chart.bin v{version} stores no sustains, BPM changes or camera focus."
+            ));
+        }
+        return Ok(Stats {
+            notes:    written.to_formatted_string(&Locale::en),
+            sections: section_count.to_formatted_string(&Locale::en),
+            time:     0.0,
+            files:    1,
+            warnings,
+        });
+    }
 
     // -----------------------------------------------------------------
     progress(Progress::Stage("Sorting sections"));

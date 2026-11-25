@@ -19,7 +19,8 @@ use std::process;
 use clap::Parser;
 
 use crate::converter::{
-    convert_file, convert_json_to_fsc, inspect, ConversionMode, ConversionPreset, Progress,
+    convert_file, convert_json_to_fsc, inspect, ConversionMode, ConversionPreset, OutputFormat,
+    Progress,
 };
 
 // ---------------------------------------------------------------------------
@@ -106,6 +107,11 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub split_metadata: bool,
 
+    /// Write an engine Chart.bin (FNC1) of the given version (3, 4 or 5)
+    /// instead of chart JSON. Split options are ignored.
+    #[arg(long, value_name = "VERSION", value_parser = clap::value_parser!(u8).range(3..=5))]
+    pub bin: Option<u8>,
+
     /// Split output into multiple files when note count exceeds this threshold.
     /// Omit to write everything to a single file.
     #[arg(long, value_name = "NOTES")]
@@ -190,6 +196,13 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
     if cli.trimsus    { preset.trim_sustains = true; }
     if cli.prettyprint { preset.pretty_json  = true; }
     if cli.split_metadata { preset.split_metadata = true; }
+    if let Some(version) = cli.bin {
+        preset.output_format = match version {
+            3 => OutputFormat::ChartBinV3,
+            4 => OutputFormat::ChartBinV4,
+            _ => OutputFormat::ChartBin,
+        };
+    }
 
     // Resolve pipeline mode.
     let mode = resolve_mode(cli)?;

@@ -208,6 +208,36 @@ pub(crate) fn resolve_section_timing(
 // Note conversion
 // ---------------------------------------------------------------------------
 
+/// Resolves one note to `(time_ms, sustain_ms, data)`, unrounded. Shared by
+/// the JSON and Chart.bin writers so both agree on timing and lane.
+pub(crate) fn resolve_note_timing(
+    note: &ChartNote,
+    must_hit_section: bool,
+    start_time_ms: f64,
+    start_tick: f64,
+    ms_per_pulse: f64,
+    ms_per_step: f64,
+    threshold_ms: f64,
+) -> (f64, f64, u8) {
+    // The note's position is relative to the whole pattern, so subtract the
+    // section's own start tick first.
+    let time = start_time_ms + (note.position as f64 - start_tick) * ms_per_pulse;
+    let raw_length_ms = note.length as f64 * ms_per_pulse;
+    let sustain = if note.force_sustain || raw_length_ms >= threshold_ms {
+        // Match SNIFF: the note's initial quarter-step is the tap head, so
+        // it is not included in the sustain tail. force_sustain (low-velocity)
+        // bypasses the threshold check but still subtracts the tap head.
+        (raw_length_ms - ms_per_step).max(0.0)
+    } else {
+        0.0
+    };
+    // With mustHitSection=false, Psych Engine reads data 0–3 as opponent and
+    // 4–7 as BF; with mustHitSection=true that's flipped. `player !=
+    // must_hit_section` captures both cases.
+    let data = note.direction + if note.player != must_hit_section { 4 } else { 0 };
+    (time, sustain, data)
+}
+
 /// Converts one raw `ChartNote` into its final `NoteJson` representation.
 /// Shared by both the sequential and parallel write paths so they can't drift.
 ///
@@ -227,28 +257,11 @@ pub(crate) fn build_note_json(
     ms_per_step: f64,
     threshold_ms: f64,
 ) -> NoteJson {
-    // Convert raw FLP ticks to ms using this section's tempo. The note's
-    // position is relative to the whole pattern, so subtract the section's
-    // own start tick first.
-    let time = round_num(
-        start_time_ms + (note.position as f64 - start_tick) * ms_per_pulse,
-        precision,
+    let (raw_time, sustain, data) = resolve_note_timing(
+        &note, must_hit_section, start_time_ms, start_tick,
+        ms_per_pulse, ms_per_step, threshold_ms,
     );
-    let raw_length_ms = note.length as f64 * ms_per_pulse;
-    let sustain = if note.force_sustain || raw_length_ms >= threshold_ms {
-        // Match SNIFF: the note's initial quarter-step is the tap head, so
-        // it is not included in the sustain tail. force_sustain (low-velocity)
-        // bypasses the threshold check but still subtracts the tap head.
-        (raw_length_ms - ms_per_step).max(0.0)
-    } else {
-        0.0
-    };
-
-    // With mustHitSection=false, Psych Engine reads data 0–3 as opponent and
-    // 4–7 as BF; with mustHitSection=true that's flipped. `player !=
-    // must_hit_section` captures both cases: it's the same "+4 for the lane
-    // that's currently BF's" formula either way, with the sides swapped.
-    let data = note.direction + if note.player != must_hit_section { 4 } else { 0 };
+    let time = round_num(raw_time, precision);
 
     // Portamento on the note acts as a per-note Alt Animation flag, same as
     // the section-level `alt` (set by alt_marker_pitch) but scoped to this

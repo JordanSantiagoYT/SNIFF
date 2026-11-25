@@ -80,6 +80,36 @@ impl DifficultySlots {
 // Conversion preset
 // ---------------------------------------------------------------------------
 
+/// Which file format a conversion writes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputFormat {
+    #[default]
+    Json,
+    /// Engine `Chart.bin` (magic `FNC1`, version 5).
+    ChartBin,
+    ChartBinV4,
+    ChartBinV3,
+}
+
+impl OutputFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            OutputFormat::Json => "json",
+            OutputFormat::ChartBin | OutputFormat::ChartBinV4 | OutputFormat::ChartBinV3 => "bin",
+        }
+    }
+
+    pub fn bin_version(self) -> Option<u8> {
+        match self {
+            OutputFormat::Json => None,
+            OutputFormat::ChartBin => Some(5),
+            OutputFormat::ChartBinV4 => Some(4),
+            OutputFormat::ChartBinV3 => Some(3),
+        }
+    }
+}
+
 /// Which side of the chart a pitch belongs to.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -120,6 +150,7 @@ pub struct ConversionPreset {
     /// (`{stem}-chart.{ext}` / `{stem}-metadata.{ext}`) instead of the
     /// original combined single-file format. Default: false (combined).
     pub split_metadata: bool,
+    pub output_format: OutputFormat,
     pub alt_marker_pitch: u8,
     pub mapping: Vec<PitchMapping>,
     /// BPM values consumed in order when PITCH_BPM_CHANGE (pitch 56) markers
@@ -168,6 +199,7 @@ impl Default for ConversionPreset {
             trim_sustains: false,
             pretty_json: false,
             split_metadata: false,
+            output_format: OutputFormat::Json,
             alt_marker_pitch: 58,
             mapping,
             bpm_changes: Vec::new(),
