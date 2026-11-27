@@ -53,15 +53,15 @@ const DEFAULT_PAN: u8 = 0x40;
 // SNIFF default pitch layout — always used for export regardless of preset.
 // BF lanes: data 0-3 -> pitches 48-51 (C3..D#3 in FL Studio's C5=60 scheme)
 // Opponent lanes: data 4-7 -> pitches 60-63 (C4..D#4)
-const BF_PITCHES: [u8; 4]  = [48, 49, 50, 51];
+const BF_PITCHES: [u8; 4] = [48, 49, 50, 51];
 const OPP_PITCHES: [u8; 4] = [60, 61, 62, 63];
 
 // Marker pitches emitted back into the FSC, matching the original SNIFF's
 // MIDINotes enum. These mirror the constants in flp.rs.
-const PITCH_BF_CAM: u8  = 53; // mustHitSection = true
-const PITCH_EN_CAM: u8  = 54; // mustHitSection = false
-const PITCH_BPM_CH: u8  = 56; // BPM change
-const PITCH_ALT_AN: u8  = 57; // altAnim section
+const PITCH_BF_CAM: u8 = 53; // mustHitSection = true
+const PITCH_EN_CAM: u8 = 54; // mustHitSection = false
+const PITCH_BPM_CH: u8 = 56; // BPM change
+const PITCH_ALT_AN: u8 = 57; // altAnim section
 
 // ---------------------------------------------------------------------------
 // Input JSON schema (Psych Engine chart)
@@ -121,8 +121,7 @@ pub fn convert_json_to_fsc(
     let start = Instant::now();
 
     progress(Progress::Stage("Reading chart JSON"));
-    let mut bytes = fs::read(input)
-        .with_context(|| format!("reading {}", input.display()))?;
+    let mut bytes = fs::read(input).with_context(|| format!("reading {}", input.display()))?;
 
     progress(Progress::Stage("Parsing chart JSON"));
     // simd_json::from_slice requires a mutable slice (it does in-place
@@ -136,9 +135,7 @@ pub fn convert_json_to_fsc(
     }
 
     // ms -> ticks: ticks = ms * (BPM * PPQ) / 60_000
-    let ms_to_ticks = |ms: f64| -> u32 {
-        ((ms * bpm * FSC_PPQ as f64) / 60_000.0).round() as u32
-    };
+    let ms_to_ticks = |ms: f64| -> u32 { ((ms * bpm * FSC_PPQ as f64) / 60_000.0).round() as u32 };
 
     progress(Progress::Stage("Converting notes to FSC records"));
     let sections = &chart.song.notes;
@@ -157,7 +154,8 @@ pub fn convert_json_to_fsc(
         let duration: u32 = FSC_PPQ as u32 * 4;
         let mut rec = [0u8; 24];
         rec[0..4].copy_from_slice(&position.to_le_bytes());
-        rec[4] = 0x00; rec[5] = 0x40; // TBD = 0x4000
+        rec[4] = 0x00;
+        rec[5] = 0x40; // TBD = 0x4000
         rec[8..12].copy_from_slice(&duration.to_le_bytes());
         rec[12] = pitch;
         rec[16] = 0x78; // FinePitch low
@@ -186,7 +184,11 @@ pub fn convert_json_to_fsc(
         // mustHitSection state across sections and only emits when it flips.
         if must_hit != must_hit_section {
             must_hit_section = must_hit;
-            let pitch = if must_hit_section { PITCH_BF_CAM } else { PITCH_EN_CAM };
+            let pitch = if must_hit_section {
+                PITCH_BF_CAM
+            } else {
+                PITCH_EN_CAM
+            };
             records.push(marker_record(section_tick, pitch));
         }
 
@@ -197,7 +199,9 @@ pub fn convert_json_to_fsc(
 
         for note in &section.section_notes {
             let fields = &note.0;
-            if fields.is_empty() { continue; }
+            if fields.is_empty() {
+                continue;
+            }
 
             // Coerce each positional field to f64, accepting both JSON
             // integers and floats (Psych Engine uses both interchangeably).
@@ -209,8 +213,8 @@ pub fn convert_json_to_fsc(
                     _ => 0.0,
                 }
             };
-            let strum_ms   = val_to_f64(&fields[0]);
-            let data       = fields.get(1).map(val_to_f64).unwrap_or(0.0) as u8;
+            let strum_ms = val_to_f64(&fields[0]);
+            let data = fields.get(1).map(val_to_f64).unwrap_or(0.0) as u8;
             let sustain_ms = fields.get(2).map(val_to_f64).unwrap_or(0.0).max(0.0);
 
             // Reverse the lane formula from build_note_json:
@@ -221,7 +225,7 @@ pub fn convert_json_to_fsc(
             let (direction, player) = if data >= 4 {
                 (data - 4, !must_hit) // non-dominant side
             } else {
-                (data, must_hit)      // dominant side
+                (data, must_hit) // dominant side
             };
 
             // Map back to SNIFF default pitches.
@@ -259,7 +263,7 @@ pub fn convert_json_to_fsc(
             rec[0..4].copy_from_slice(&position.to_le_bytes());
             rec[4] = 0x00; // TBD low byte
             rec[5] = 0x40; // TBD high byte (0x4000 LE)
-            // bytes 6-7: ChannelNo, zeroed
+                           // bytes 6-7: ChannelNo, zeroed
             rec[8..12].copy_from_slice(&length.to_le_bytes());
             rec[12] = pitch;
             // bytes 13-15: upper bytes of pitch uint, zeroed
@@ -277,7 +281,10 @@ pub fn convert_json_to_fsc(
 
         // Emit progress by section rather than note — section count is small
         // compared to note count and this is already a fast pass.
-        progress(Progress::Notes { done: si + 1, total: total_sections });
+        progress(Progress::Notes {
+            done: si + 1,
+            total: total_sections,
+        });
     }
 
     let note_count = records.len();
@@ -297,9 +304,13 @@ pub fn convert_json_to_fsc(
         loop {
             let mut byte = (v & 0x7f) as u8;
             v >>= 7;
-            if v > 0 { byte |= 0x80; }
+            if v > 0 {
+                byte |= 0x80;
+            }
             varint.push(byte);
-            if v == 0 { break; }
+            if v == 0 {
+                break;
+            }
         }
     }
 
@@ -316,23 +327,20 @@ pub fn convert_json_to_fsc(
     //   0x41, 0x00, 0x00  — event ID 65 (word = EVENT_NEW_PATTERN), value 0x0000
     //   0xE0  — EVENT_PATTERN_NOTES (224), varint payload length follows
     const PREAMBLE: &[u8] = &[
-        0xC7, 0x07, 0x31, 0x31, 0x2E, 0x31, 0x2E, 0x30, 0x00,
-        0x1C, 0x03,
-        0x41, 0x00, 0x00,
-        0xE0,
+        0xC7, 0x07, 0x31, 0x31, 0x2E, 0x31, 0x2E, 0x30, 0x00, 0x1C, 0x03, 0x41, 0x00, 0x00, 0xE0,
     ];
     let fldt_len = PREAMBLE.len() + varint.len() + records.len() * 24;
 
-    let file = fs::File::create(output)
-        .with_context(|| format!("creating {}", output.display()))?;
+    let file =
+        fs::File::create(output).with_context(|| format!("creating {}", output.display()))?;
     let mut w = BufWriter::with_capacity(1024 * 1024, file);
 
     // FLhd chunk — 0x0005 for num_channels matches the original SNIFF output.
     w.write_all(b"FLhd")?;
-    w.write_all(&6u32.to_le_bytes())?;       // header size always 6
+    w.write_all(&6u32.to_le_bytes())?; // header size always 6
     w.write_all(&FSC_FORMAT.to_le_bytes())?; // format = 0x0010 (FSC)
-    w.write_all(&5u16.to_le_bytes())?;       // num_channels = 5 (matches original)
-    w.write_all(&FSC_PPQ.to_le_bytes())?;    // PPQ = 96
+    w.write_all(&5u16.to_le_bytes())?; // num_channels = 5 (matches original)
+    w.write_all(&FSC_PPQ.to_le_bytes())?; // PPQ = 96
 
     // FLdt chunk
     w.write_all(b"FLdt")?;
@@ -343,13 +351,14 @@ pub fn convert_json_to_fsc(
         w.write_all(rec)?;
     }
 
-    w.flush().with_context(|| format!("writing {}", output.display()))?;
+    w.flush()
+        .with_context(|| format!("writing {}", output.display()))?;
 
     Ok(Stats {
-        notes:    note_count.to_formatted_string(&Locale::en),
+        notes: note_count.to_formatted_string(&Locale::en),
         sections: total_sections.to_formatted_string(&Locale::en),
-        time:     start.elapsed().as_micros() as f64 / 1000.0,
-        files:    1,
+        time: start.elapsed().as_micros() as f64 / 1000.0,
+        files: 1,
         warnings: String::new(),
     })
 }

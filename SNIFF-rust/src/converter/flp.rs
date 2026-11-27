@@ -120,8 +120,8 @@ impl<'a> EventReader<'a> {
         }
         let id = *take(self.bytes, &mut self.at, 1)?.first().unwrap();
         let event = match id {
-            0..=63   => FlEvent::Byte(id, take(self.bytes, &mut self.at, 1)?[0]),
-            64..=127  => FlEvent::Word(id, take_u16(self.bytes, &mut self.at)?),
+            0..=63 => FlEvent::Byte(id, take(self.bytes, &mut self.at, 1)?[0]),
+            64..=127 => FlEvent::Word(id, take_u16(self.bytes, &mut self.at)?),
 
             // FL Studio 25 introduced event 0xAC (172) with a non-standard layout
             // that doesn't fit the dword (128-191) framing it would otherwise imply.
@@ -136,12 +136,15 @@ impl<'a> EventReader<'a> {
             // We emit the whole payload as Data so the `_ => {}` arms ignore it cleanly.
             0xAC => {
                 // skip 4-byte unknown field, then read 1-byte string length
-                take(self.bytes, &mut self.at, 4)
-                    .context("0xAC event: truncated u32 field")?;
+                take(self.bytes, &mut self.at, 4).context("0xAC event: truncated u32 field")?;
                 let strlen = take(self.bytes, &mut self.at, 1)
-                    .context("0xAC event: truncated strlen byte")?[0] as usize;
-                FlEvent::Data(id, take(self.bytes, &mut self.at, strlen)
-                    .context("0xAC event: truncated UTF-16 string payload")?)
+                    .context("0xAC event: truncated strlen byte")?[0]
+                    as usize;
+                FlEvent::Data(
+                    id,
+                    take(self.bytes, &mut self.at, strlen)
+                        .context("0xAC event: truncated UTF-16 string payload")?,
+                )
             }
 
             128..=191 => FlEvent::Dword(id, take_u32(self.bytes, &mut self.at)?),
@@ -170,12 +173,12 @@ pub(crate) fn open_flp(bytes: &[u8]) -> Result<(u16, EventReader<'_>)> {
     if header_len != 6 {
         bail!("unsupported FLP header length {header_len}");
     }
-    let _type     = take_u16(bytes, &mut at)?;
+    let _type = take_u16(bytes, &mut at)?;
     let _channels = take_u16(bytes, &mut at)?;
-    let ppq       = take_u16(bytes, &mut at)?;
+    let ppq = take_u16(bytes, &mut at)?;
     // FLP may contain chunks before FLdt. Skip them without reading payloads.
     let data_end = loop {
-        let id  = take(bytes, &mut at, 4)?;
+        let id = take(bytes, &mut at, 4)?;
         let len = take_u32(bytes, &mut at)? as usize;
         if id == b"FLdt" {
             break at.checked_add(len).context("FLdt length overflow")?;
@@ -183,7 +186,14 @@ pub(crate) fn open_flp(bytes: &[u8]) -> Result<(u16, EventReader<'_>)> {
         take(bytes, &mut at, len)?;
     }
     .min(bytes.len());
-    Ok((ppq, EventReader { bytes, at, end: data_end }))
+    Ok((
+        ppq,
+        EventReader {
+            bytes,
+            at,
+            end: data_end,
+        },
+    ))
 }
 
 /// Parses an FLP from an already-read byte slice.
@@ -314,16 +324,19 @@ pub(crate) fn parse_notes(
         // 22:    ModX (byte)
         // 23:    ModY (byte)
         destination.push(FlNote {
-            position:  u32::from_le_bytes(record[0..4].try_into().unwrap()),
-            length:    u32::from_le_bytes(record[8..12].try_into().unwrap()),
-            key:       record[12],
+            position: u32::from_le_bytes(record[0..4].try_into().unwrap()),
+            length: u32::from_le_bytes(record[8..12].try_into().unwrap()),
+            key: record[12],
             portamento: record[19] & 0x10 != 0,
-            velocity:  record[21],
+            velocity: record[21],
         });
         // Emit progress in batches (see PROGRESS_BATCH in types.rs) so the
         // UI bar stays responsive without flooding the channel.
         if total > 0 && (index % PROGRESS_BATCH == 0 || index + 1 == total) {
-            progress(Progress::Notes { done: index + 1, total });
+            progress(Progress::Notes {
+                done: index + 1,
+                total,
+            });
         }
     }
     Ok(())
@@ -471,10 +484,7 @@ pub fn is_fsc(bytes: &[u8]) -> bool {
 /// An FSC shares the FLhd/FLdt framing of an FLP but carries one anonymous
 /// pattern's notes and no tempo event. PPQ is read from the header; BPM must
 /// come from the caller (i.e. `base_bpm_override` in the preset).
-pub(crate) fn parse_fsc(
-    bytes: &[u8],
-    progress: &mut dyn FnMut(Progress),
-) -> Result<Project> {
+pub(crate) fn parse_fsc(bytes: &[u8], progress: &mut dyn FnMut(Progress)) -> Result<Project> {
     let (ppq, mut events) = open_flp(bytes)?;
     let raw_payload = &bytes[events.at..events.end];
 

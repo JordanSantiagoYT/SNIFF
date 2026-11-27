@@ -184,18 +184,42 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
     // Build the preset from defaults, then overlay CLI flags.
     let mut preset = ConversionPreset::default();
 
-    if let Some(s) = &cli.song    { preset.song_name   = s.clone(); }
-    if let Some(s) = &cli.p1      { preset.player1     = s.clone(); }
-    if let Some(s) = &cli.p2      { preset.player2     = s.clone(); }
-    if let Some(s) = &cli.gf      { preset.gf_version  = s.clone(); }
-    if let Some(s) = &cli.stage   { preset.stage       = s.clone(); }
-    if let Some(s) = &cli.credit  { preset.song_creator = s.clone(); }
-    if let Some(b) = cli.bpm      { preset.base_bpm_override = Some(b); }
-    if let Some(m) = cli.mult     { preset.bpm_multiplier    = m; }
-    if cli.voices     { preset.needs_voices  = true; }
-    if cli.trimsus    { preset.trim_sustains = true; }
-    if cli.prettyprint { preset.pretty_json  = true; }
-    if cli.split_metadata { preset.split_metadata = true; }
+    if let Some(s) = &cli.song {
+        preset.song_name = s.clone();
+    }
+    if let Some(s) = &cli.p1 {
+        preset.player1 = s.clone();
+    }
+    if let Some(s) = &cli.p2 {
+        preset.player2 = s.clone();
+    }
+    if let Some(s) = &cli.gf {
+        preset.gf_version = s.clone();
+    }
+    if let Some(s) = &cli.stage {
+        preset.stage = s.clone();
+    }
+    if let Some(s) = &cli.credit {
+        preset.song_creator = s.clone();
+    }
+    if let Some(b) = cli.bpm {
+        preset.base_bpm_override = Some(b);
+    }
+    if let Some(m) = cli.mult {
+        preset.bpm_multiplier = m;
+    }
+    if cli.voices {
+        preset.needs_voices = true;
+    }
+    if cli.trimsus {
+        preset.trim_sustains = true;
+    }
+    if cli.prettyprint {
+        preset.pretty_json = true;
+    }
+    if cli.split_metadata {
+        preset.split_metadata = true;
+    }
     if let Some(version) = cli.bin {
         preset.output_format = match version {
             3 => OutputFormat::ChartBinV3,
@@ -278,10 +302,10 @@ fn resolve_mode(cli: &Cli) -> anyhow::Result<ConversionMode> {
     match cli.mode.as_deref() {
         Some(m) => match m.to_lowercase().as_str() {
             "single" => Ok(ConversionMode::Single),
-            "merge"  => Ok(ConversionMode::Merge),
-            "split"  => Ok(ConversionMode::SplitDifficulties),
-            "batch"  => Ok(ConversionMode::Batch),
-            other    => anyhow::bail!(
+            "merge" => Ok(ConversionMode::Merge),
+            "split" => Ok(ConversionMode::SplitDifficulties),
+            "batch" => Ok(ConversionMode::Batch),
+            other => anyhow::bail!(
                 "unknown mode {:?} — accepted values: single, merge, split, batch",
                 other
             ),

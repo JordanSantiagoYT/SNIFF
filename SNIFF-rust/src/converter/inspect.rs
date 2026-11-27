@@ -17,11 +17,10 @@ use super::types::{DifficultySlots, FlpInfo};
 /// count from — the note count comes from actually reading the records.
 /// BPM is always None for FSC (no tempo event; must come from the preset).
 pub fn inspect(input: &Path) -> Result<FlpInfo> {
-    let file = fs::File::open(input)
-        .with_context(|| format!("opening {}", input.display()))?;
+    let file = fs::File::open(input).with_context(|| format!("opening {}", input.display()))?;
     // SAFETY: read-only map of a file we just opened; not modified during inspection.
-    let bytes: Mmap = unsafe { Mmap::map(&file) }
-        .with_context(|| format!("mapping {}", input.display()))?;
+    let bytes: Mmap =
+        unsafe { Mmap::map(&file) }.with_context(|| format!("mapping {}", input.display()))?;
     if is_fsc(&bytes) {
         // parse_fsc gives us a synthetic FlpInfo with one "Score" pattern.
         let project = parse_fsc(&bytes, &mut |_| {})?;

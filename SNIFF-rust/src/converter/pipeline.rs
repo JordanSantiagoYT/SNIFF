@@ -23,13 +23,16 @@ use rayon::prelude::*;
 
 use super::{
     chart::{
-        build_pitch_lookup, resolve_must_hit_sections, resolve_section_timing,
-        round_num, ChartNote, ChartOnlyRoot, ChartRoot, Section, SectionStream,
-        SongData, SongMetadata, BPM_SPEED_PRECISION, PARALLEL_RENDER_CHUNK,
+        build_pitch_lookup, resolve_must_hit_sections, resolve_section_timing, round_num,
+        ChartNote, ChartOnlyRoot, ChartRoot, Section, SectionStream, SongData, SongMetadata,
+        BPM_SPEED_PRECISION, PARALLEL_RENDER_CHUNK,
     },
-    flp::{is_fsc, parse_fsc, parse_flp, PITCH_ALT_ANIM, PITCH_BPM_CHANGE, PITCH_MUST_HIT_FALSE, PITCH_MUST_HIT_TRUE},
-    inspect::{find_difficulty_patterns, inspect},
     chart_bin::write_chart_bin,
+    flp::{
+        is_fsc, parse_flp, parse_fsc, PITCH_ALT_ANIM, PITCH_BPM_CHANGE, PITCH_MUST_HIT_FALSE,
+        PITCH_MUST_HIT_TRUE,
+    },
+    inspect::{find_difficulty_patterns, inspect},
     types::{ConversionMode, ConversionPreset, Progress, Stats, PROGRESS_BATCH},
 };
 
@@ -45,13 +48,11 @@ use super::{
 /// replacing the file while we hold the map, which would be UB. For FLP/FSC
 /// inputs that's not a realistic concern, so the unsafe block is acceptable.
 fn mmap_file(path: &Path) -> anyhow::Result<Mmap> {
-    let file = fs::File::open(path)
-        .with_context(|| format!("opening {}", path.display()))?;
+    let file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     // SAFETY: We hold a read-only view of a file we just opened. No other
     // code in this process writes to FLP/FSC input files, and they are not
     // expected to be modified by external processes during conversion.
-    let map = unsafe { Mmap::map(&file) }
-        .with_context(|| format!("mapping {}", path.display()))?;
+    let map = unsafe { Mmap::map(&file) }.with_context(|| format!("mapping {}", path.display()))?;
     Ok(map)
 }
 
@@ -96,7 +97,8 @@ pub fn convert_file(
                 bail!("The pattern you selected doesn't have any notes.");
             }
             // FSC has no tempo event — BPM must come from base_bpm_override.
-            let flp_bpm = project.bpm
+            let flp_bpm = project
+                .bpm
                 .or(preset.base_bpm_override)
                 .context("FSC has no tempo event — enable 'Override starting BPM' and set a BPM")?;
             if project.ppq == 0 {
@@ -104,8 +106,15 @@ pub fn convert_file(
             }
             let song = song_name_from(preset, primary_input);
             let mut stats = convert_chart(
-                project.notes, project.ppq, preset, &song,
-                output, "", split_threshold, &mut progress, flp_bpm,
+                project.notes,
+                project.ppq,
+                preset,
+                &song,
+                output,
+                "",
+                split_threshold,
+                &mut progress,
+                flp_bpm,
             )?;
             stats.time = start_time.elapsed().as_micros() as f64 / 1000.0;
             Ok(stats)
@@ -199,8 +208,15 @@ pub fn convert_file(
             }
             let song = song_name_from(preset, primary_input);
             let mut stats = convert_chart(
-                combined_notes, ppq, preset, &song,
-                output, "", split_threshold, &mut progress, flp_bpm,
+                combined_notes,
+                ppq,
+                preset,
+                &song,
+                output,
+                "",
+                split_threshold,
+                &mut progress,
+                flp_bpm,
             )?;
             stats.time = start_time.elapsed().as_micros() as f64 / 1000.0;
             if !skipped.is_empty() {
@@ -240,26 +256,29 @@ pub fn convert_file(
             let base_output = base_dir.join(format!("{stem}.{ext}"));
 
             let difficulties: &[(Option<u16>, &str)] = &[
-                (slots.easy,   "-easy"),
+                (slots.easy, "-easy"),
                 (slots.normal, ""),
-                (slots.hard,   "-hard"),
+                (slots.hard, "-hard"),
             ];
 
-            let mut total_notes    = 0u64;
+            let mut total_notes = 0u64;
             let mut total_sections = 0u64;
-            let mut total_files    = 0usize;
-            let mut first_ppq      = 0u16;
-            let mut first_flp_bpm  = None;
+            let mut total_files = 0usize;
+            let mut first_ppq = 0u16;
+            let mut first_flp_bpm = None;
 
             for (pattern_id_opt, difficulty_suffix) in difficulties {
-                let Some(pattern_id) = pattern_id_opt else { continue };
+                let Some(pattern_id) = pattern_id_opt else {
+                    continue;
+                };
                 progress(Progress::Stage("Parsing notes"));
                 let project = parse_flp(&bytes, Some(*pattern_id), &mut progress)?;
                 if first_ppq == 0 {
-                    first_ppq    = project.ppq;
+                    first_ppq = project.ppq;
                     first_flp_bpm = project.bpm;
                 }
-                let flp_bpm = project.bpm
+                let flp_bpm = project
+                    .bpm
                     .or(first_flp_bpm)
                     .context("FLP does not contain a tempo event")?;
                 if project.ppq == 0 {
@@ -267,19 +286,26 @@ pub fn convert_file(
                 }
                 let song = song_name_from(preset, primary_input);
                 let stats = convert_chart(
-                    project.notes, project.ppq, preset, &song,
-                    &base_output, difficulty_suffix, split_threshold, &mut progress, flp_bpm,
+                    project.notes,
+                    project.ppq,
+                    preset,
+                    &song,
+                    &base_output,
+                    difficulty_suffix,
+                    split_threshold,
+                    &mut progress,
+                    flp_bpm,
                 )?;
-                total_notes    += stats.notes.replace(',', "").parse::<u64>().unwrap_or(0);
+                total_notes += stats.notes.replace(',', "").parse::<u64>().unwrap_or(0);
                 total_sections += stats.sections.replace(',', "").parse::<u64>().unwrap_or(0);
-                total_files    += stats.files;
+                total_files += stats.files;
             }
 
             Ok(Stats {
-                notes:    total_notes.to_formatted_string(&Locale::en),
+                notes: total_notes.to_formatted_string(&Locale::en),
                 sections: total_sections.to_formatted_string(&Locale::en),
-                time:     start_time.elapsed().as_micros() as f64 / 1000.0,
-                files:    total_files,
+                time: start_time.elapsed().as_micros() as f64 / 1000.0,
+                files: total_files,
                 warnings: String::new(),
             })
         }
@@ -290,10 +316,10 @@ pub fn convert_file(
             let all_inputs: Vec<&Path> = std::iter::once(primary_input)
                 .chain(extra_inputs.iter().map(|p| p.as_path()))
                 .collect();
-            let mut total_notes    = 0u64;
+            let mut total_notes = 0u64;
             let mut total_sections = 0u64;
-            let mut total_files    = 0usize;
-            let mut all_warnings   = String::new();
+            let mut total_files = 0usize;
+            let mut all_warnings = String::new();
 
             for path in &all_inputs {
                 progress(Progress::Stage("Reading FLP"));
@@ -308,35 +334,39 @@ pub fn convert_file(
                     // Skip inputs with no notes rather than aborting the batch.
                     continue;
                 }
-                let flp_bpm = project.bpm
-                    .or(preset.base_bpm_override)
-                    .context("FSC has no tempo event — enable 'Override starting BPM' and set a BPM")?;
+                let flp_bpm = project.bpm.or(preset.base_bpm_override).context(
+                    "FSC has no tempo event — enable 'Override starting BPM' and set a BPM",
+                )?;
                 if project.ppq == 0 {
                     bail!("FLP has PPQ 0 ({})", path.display());
                 }
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("chart");
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("chart");
                 let out_path = output.join(format!("{stem}.{}", preset.output_format.extension()));
                 let song = song_name_from(preset, path);
                 let stats = convert_chart(
-                    project.notes, project.ppq, preset, &song,
-                    &out_path, "", split_threshold, &mut progress, flp_bpm,
+                    project.notes,
+                    project.ppq,
+                    preset,
+                    &song,
+                    &out_path,
+                    "",
+                    split_threshold,
+                    &mut progress,
+                    flp_bpm,
                 )?;
-                total_notes    += stats.notes.replace(',', "").parse::<u64>().unwrap_or(0);
+                total_notes += stats.notes.replace(',', "").parse::<u64>().unwrap_or(0);
                 total_sections += stats.sections.replace(',', "").parse::<u64>().unwrap_or(0);
-                total_files    += stats.files;
+                total_files += stats.files;
                 if !stats.warnings.is_empty() {
                     all_warnings.push_str(&format!("{}: {}", stem, stats.warnings));
                 }
             }
 
             Ok(Stats {
-                notes:    total_notes.to_formatted_string(&Locale::en),
+                notes: total_notes.to_formatted_string(&Locale::en),
                 sections: total_sections.to_formatted_string(&Locale::en),
-                time:     start_time.elapsed().as_micros() as f64 / 1000.0,
-                files:    total_files,
+                time: start_time.elapsed().as_micros() as f64 / 1000.0,
+                files: total_files,
                 warnings: all_warnings,
             })
         }
@@ -406,10 +436,12 @@ fn convert_chart(
 
     for (index, note) in notes.into_iter().enumerate() {
         if total_notes > 0 && (index % PROGRESS_BATCH == 0 || index + 1 == total_notes) {
-            progress(Progress::Notes { done: index + 1, total: total_notes });
+            progress(Progress::Notes {
+                done: index + 1,
+                total: total_notes,
+            });
         }
-        let section_index =
-            (note.position as f64 / pulses_per_section).floor() as u32 as usize;
+        let section_index = (note.position as f64 / pulses_per_section).floor() as u32 as usize;
         if section_index >= sections.len() {
             sections.resize_with(section_index + 1, Section::default);
         }
@@ -448,7 +480,7 @@ fn convert_chart(
         // arriving out of order.
         section.notes.push(ChartNote {
             position: note.position,
-            length:   note.length,
+            length: note.length,
             direction,
             player,
             portamento: note.portamento,
@@ -476,7 +508,10 @@ fn convert_chart(
 
     if let Some(version) = preset.output_format.bin_version() {
         progress(Progress::Stage("Writing Chart.bin"));
-        let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("chart");
+        let stem = output
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("chart");
         let ext = output.extension().and_then(|s| s.to_str()).unwrap_or("bin");
         let path = output.with_file_name(format!("{stem}{difficulty_suffix}.{ext}"));
         let written = write_chart_bin(&path, &mut sections, version, progress)?;
@@ -486,14 +521,14 @@ fn convert_chart(
         }
         if version < 5 {
             warnings.push_str(&format!(
-                " Note: Chart.bin v{version} stores no sustains, BPM changes or camera focus."
+                " Note: IUTK v{version} stores no sustains, BPM changes or camera focus."
             ));
         }
         return Ok(Stats {
-            notes:    written.to_formatted_string(&Locale::en),
+            notes: written.to_formatted_string(&Locale::en),
             sections: section_count.to_formatted_string(&Locale::en),
-            time:     0.0,
-            files:    1,
+            time: 0.0,
+            files: 1,
             warnings,
         });
     }
@@ -518,7 +553,10 @@ fn convert_chart(
         });
         notes_sorted += chunk.iter().map(|s| s.notes.len()).sum::<usize>();
         if notes_to_write > 0 {
-            progress(Progress::Notes { done: notes_sorted, total: notes_to_write });
+            progress(Progress::Notes {
+                done: notes_sorted,
+                total: notes_to_write,
+            });
         }
     }
 
@@ -559,8 +597,16 @@ fn convert_chart(
             " Warning: {} section{} exceeded the split threshold and could not be split \
              (section{} {}).",
             oversized_sections.len(),
-            if oversized_sections.len() == 1 { "" } else { "s" },
-            if oversized_sections.len() == 1 { "" } else { "s" },
+            if oversized_sections.len() == 1 {
+                ""
+            } else {
+                "s"
+            },
+            if oversized_sections.len() == 1 {
+                ""
+            } else {
+                "s"
+            },
             oversized_sections
                 .iter()
                 .map(|i| i.to_string())
@@ -578,8 +624,14 @@ fn convert_chart(
     let progress_dyn: &mut dyn FnMut(Progress) = progress;
     let mut total_notes_written = 0usize;
 
-    let base_stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("chart");
-    let base_ext  = output.extension().and_then(|s| s.to_str()).unwrap_or("json");
+    let base_stem = output
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("chart");
+    let base_ext = output
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("json");
 
     for (file_index, (file_start, file_section_count)) in file_ranges.iter().copied().enumerate() {
         let split_suffix = if file_index == 0 {
@@ -600,13 +652,13 @@ fn convert_chart(
         };
 
         let stream = SectionStream {
-            sections:      &sections_cell,
-            start:         file_start,
+            sections: &sections_cell,
+            start: file_start,
             section_count: file_section_count,
             trim_sustains: preset.trim_sustains,
             notes_to_write: file_notes_to_write,
-            progress:      RefCell::new(progress_dyn),
-            note_count:    Cell::new(0),
+            progress: RefCell::new(progress_dyn),
+            note_count: Cell::new(0),
             precision,
             parallel: !preset.pretty_json,
         };
@@ -625,15 +677,15 @@ fn convert_chart(
 
             let metadata = SongMetadata {
                 song,
-                bpm:          round_num(file_bpm, BPM_SPEED_PRECISION),
-                speed:        round_num(speed, BPM_SPEED_PRECISION),
+                bpm: round_num(file_bpm, BPM_SPEED_PRECISION),
+                speed: round_num(speed, BPM_SPEED_PRECISION),
                 needs_voices: preset.needs_voices,
-                player1:      &preset.player1,
-                player2:      &preset.player2,
-                gf_version:   &preset.gf_version,
+                player1: &preset.player1,
+                player2: &preset.player2,
+                gf_version: &preset.gf_version,
                 song_creator: &preset.song_creator,
-                stage:        &preset.stage,
-                valid_score:  true,
+                stage: &preset.stage,
+                valid_score: true,
             };
             write_metadata_file(&metadata_path, &metadata, preset.pretty_json)?;
         } else {
@@ -645,15 +697,15 @@ fn convert_chart(
             let root = ChartRoot {
                 song: SongData {
                     song,
-                    bpm:          round_num(file_bpm, BPM_SPEED_PRECISION),
-                    speed:        round_num(speed, BPM_SPEED_PRECISION),
+                    bpm: round_num(file_bpm, BPM_SPEED_PRECISION),
+                    speed: round_num(speed, BPM_SPEED_PRECISION),
                     needs_voices: preset.needs_voices,
-                    player1:      &preset.player1,
-                    player2:      &preset.player2,
-                    gf_version:   &preset.gf_version,
+                    player1: &preset.player1,
+                    player2: &preset.player2,
+                    gf_version: &preset.gf_version,
                     song_creator: &preset.song_creator,
-                    stage:        &preset.stage,
-                    valid_score:  true,
+                    stage: &preset.stage,
+                    valid_score: true,
                     notes: stream,
                 },
             };
@@ -662,12 +714,16 @@ fn convert_chart(
     }
 
     Ok(Stats {
-        notes:    total_notes_written.to_formatted_string(&Locale::en),
+        notes: total_notes_written.to_formatted_string(&Locale::en),
         sections: section_count.to_formatted_string(&Locale::en),
-        time:     0.0, // set by convert_file for the whole operation
+        time: 0.0, // set by convert_file for the whole operation
         // Split mode writes a chart file *and* a metadata file per split;
         // combined mode writes just one file per split.
-        files:    if preset.split_metadata { file_count * 2 } else { file_count },
+        files: if preset.split_metadata {
+            file_count * 2
+        } else {
+            file_count
+        },
         warnings,
     })
 }
@@ -679,15 +735,16 @@ fn convert_chart(
 /// Writes the chart-only JSON (`[ { "notes": [...] } ]`) to `path`.
 /// Returns the note count written, read back from the drained `SectionStream`.
 fn write_chart_file(path: &Path, root: &ChartOnlyRoot<'_>, pretty: bool) -> Result<usize> {
-    let file = fs::File::create(path)
-        .with_context(|| format!("creating {}", path.display()))?;
+    let file = fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut writer = BufWriter::with_capacity(16 * 1024 * 1024, file);
     if pretty {
         serde_json::to_writer_pretty(&mut writer, &[root])?;
     } else {
         serde_json::to_writer(&mut writer, &[root])?;
     }
-    writer.flush().with_context(|| format!("writing {}", path.display()))?;
+    writer
+        .flush()
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(root.notes.note_count.get())
 }
 
@@ -695,30 +752,32 @@ fn write_chart_file(path: &Path, root: &ChartOnlyRoot<'_>, pretty: bool) -> Resu
 /// "notes": [...] } }`, not array-wrapped) to `path`. Returns the note
 /// count written, read back from the drained `SectionStream`.
 fn write_combined_file(path: &Path, root: &ChartRoot<'_, '_>, pretty: bool) -> Result<usize> {
-    let file = fs::File::create(path)
-        .with_context(|| format!("creating {}", path.display()))?;
+    let file = fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut writer = BufWriter::with_capacity(16 * 1024 * 1024, file);
     if pretty {
         serde_json::to_writer_pretty(&mut writer, root)?;
     } else {
         serde_json::to_writer(&mut writer, root)?;
     }
-    writer.flush().with_context(|| format!("writing {}", path.display()))?;
+    writer
+        .flush()
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(root.song.notes.note_count.get())
 }
 
 /// Writes the song-metadata JSON (`[ { "song": ..., "bpm": ..., ... } ]`)
 /// to `path`. Small and non-streaming, so a plain `BufWriter` is enough.
 fn write_metadata_file(path: &Path, metadata: &SongMetadata<'_>, pretty: bool) -> Result<()> {
-    let file = fs::File::create(path)
-        .with_context(|| format!("creating {}", path.display()))?;
+    let file = fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut writer = BufWriter::new(file);
     if pretty {
         serde_json::to_writer_pretty(&mut writer, &[metadata])?;
     } else {
         serde_json::to_writer(&mut writer, &[metadata])?;
     }
-    writer.flush().with_context(|| format!("writing {}", path.display()))?;
+    writer
+        .flush()
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
 

@@ -188,16 +188,16 @@ pub(crate) fn resolve_section_timing(
             current_base_bpm = new_base_bpm;
         }
 
-        let chart_bpm  = current_base_bpm * bpm_multiplier;
+        let chart_bpm = current_base_bpm * bpm_multiplier;
         let ms_per_pulse = 60_000.0 / (current_base_bpm * ppq as f64 * bpm_multiplier);
-        let ms_per_step  = 60_000.0 / (chart_bpm * 4.0);
+        let ms_per_step = 60_000.0 / (chart_bpm * 4.0);
 
-        section.chart_bpm    = chart_bpm;
+        section.chart_bpm = chart_bpm;
         section.ms_per_pulse = ms_per_pulse;
-        section.ms_per_step  = ms_per_step;
+        section.ms_per_step = ms_per_step;
         section.threshold_ms = sustain_threshold_steps * ms_per_step;
         section.start_time_ms = accumulated_ms;
-        section.start_tick   = section_index as f64 * pulses_per_section;
+        section.start_tick = section_index as f64 * pulses_per_section;
 
         accumulated_ms += pulses_per_section * ms_per_pulse;
     }
@@ -234,7 +234,12 @@ pub(crate) fn resolve_note_timing(
     // With mustHitSection=false, Psych Engine reads data 0–3 as opponent and
     // 4–7 as BF; with mustHitSection=true that's flipped. `player !=
     // must_hit_section` captures both cases.
-    let data = note.direction + if note.player != must_hit_section { 4 } else { 0 };
+    let data = note.direction
+        + if note.player != must_hit_section {
+            4
+        } else {
+            0
+        };
     (time, sustain, data)
 }
 
@@ -258,8 +263,13 @@ pub(crate) fn build_note_json(
     threshold_ms: f64,
 ) -> NoteJson {
     let (raw_time, sustain, data) = resolve_note_timing(
-        &note, must_hit_section, start_time_ms, start_tick,
-        ms_per_pulse, ms_per_step, threshold_ms,
+        &note,
+        must_hit_section,
+        start_time_ms,
+        start_tick,
+        ms_per_pulse,
+        ms_per_step,
+        threshold_ms,
     );
     let time = round_num(raw_time, precision);
 
@@ -331,7 +341,7 @@ pub(crate) struct ChartOnlyRoot<'p> {
 }
 
 // A standalone metadata thingamabob that also reads from what values you put in!
-// This is for exporting the chart itself into a different file while 
+// This is for exporting the chart itself into a different file while
 // having the metadata also separate.
 //
 // SongMetadata is written as a bare single-element array — `&[metadata]` —
@@ -339,29 +349,29 @@ pub(crate) struct ChartOnlyRoot<'p> {
 
 // Expected shape:
 /**
- * bopeebo-chart-hard.json 
-   [
-    {
-      "notes":
-      ...
-    }
-   ]
- *
- * bopeebo-metadata-hard.json 
-   [
-    {
-      "song": "bopeebo",
-      "bpm": 100,
-      "speed": 1,
-      "needsVoices": true,
-      "player1": "bf",
-      "player2": "dad",
-      "gfVersion": "gf",
-      "stage": "stage"
-    }
-   ]
- *
- */
+* bopeebo-chart-hard.json
+  [
+   {
+     "notes":
+     ...
+   }
+  ]
+*
+* bopeebo-metadata-hard.json
+  [
+   {
+     "song": "bopeebo",
+     "bpm": 100,
+     "speed": 1,
+     "needsVoices": true,
+     "player1": "bf",
+     "player2": "dad",
+     "gfVersion": "gf",
+     "stage": "stage"
+   }
+  ]
+*
+*/
 #[derive(Serialize)]
 pub(crate) struct SongMetadata<'a> {
     // Song, eg. "bopeebo"
@@ -491,33 +501,42 @@ impl<'p> SectionStream<'p> {
             let section = std::mem::take(&mut sections[self.start + index]);
             note_count += section.notes.len();
             if self.notes_to_write > 0
-                && (note_count - last_reported >= PROGRESS_BATCH
-                    || index + 1 == self.section_count)
+                && (note_count - last_reported >= PROGRESS_BATCH || index + 1 == self.section_count)
             {
                 last_reported = note_count;
-                progress(Progress::Notes { done: note_count, total: self.notes_to_write });
+                progress(Progress::Notes {
+                    done: note_count,
+                    total: self.notes_to_write,
+                });
             }
 
             // Capture timing before into_iter() moves section.notes.
-            let alt              = section.alt;
+            let alt = section.alt;
             let must_hit_section = section.must_hit_section;
-            let bpm_change       = section.bpm_change;
-            let alt_anim         = section.alt_anim;
+            let bpm_change = section.bpm_change;
+            let alt_anim = section.alt_anim;
             let section_chart_bpm = section.chart_bpm;
-            let start_time_ms    = section.start_time_ms;
-            let start_tick       = section.start_tick;
-            let ms_per_pulse     = section.ms_per_pulse;
-            let ms_per_step      = section.ms_per_step;
-            let threshold_ms     = section.threshold_ms;
+            let start_time_ms = section.start_time_ms;
+            let start_tick = section.start_tick;
+            let ms_per_pulse = section.ms_per_pulse;
+            let ms_per_step = section.ms_per_step;
+            let threshold_ms = section.threshold_ms;
 
             let section_notes: Vec<NoteJson> = section
                 .notes
                 .into_iter()
                 .map(|note| {
                     build_note_json(
-                        note, alt, must_hit_section, self.trim_sustains,
-                        self.precision, start_time_ms, start_tick,
-                        ms_per_pulse, ms_per_step, threshold_ms,
+                        note,
+                        alt,
+                        must_hit_section,
+                        self.trim_sustains,
+                        self.precision,
+                        start_time_ms,
+                        start_tick,
+                        ms_per_pulse,
+                        ms_per_step,
+                        threshold_ms,
                     )
                 })
                 .collect();
@@ -554,8 +573,8 @@ impl<'p> SectionStream<'p> {
         // primitives instead of `self` (which holds RefCell fields and is
         // not Sync).
         let trim_sustains = self.trim_sustains;
-        let precision     = self.precision;
-        let start         = self.start;
+        let precision = self.precision;
+        let start = self.start;
 
         let section_slice = &mut sections[start..start + self.section_count];
 
@@ -569,11 +588,8 @@ impl<'p> SectionStream<'p> {
                         .par_iter_mut()
                         .map(|section| {
                             let note_count = section.notes.len();
-                            let raw = render_section(
-                                std::mem::take(section),
-                                trim_sustains,
-                                precision,
-                            );
+                            let raw =
+                                render_section(std::mem::take(section), trim_sustains, precision);
                             batch_progress.fetch_add(note_count, Ordering::Relaxed);
                             (note_count, raw)
                         })
@@ -590,8 +606,7 @@ impl<'p> SectionStream<'p> {
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if self.notes_to_write > 0 {
                                 progress(Progress::Notes {
-                                    done: notes_done
-                                        + batch_progress.load(Ordering::Relaxed),
+                                    done: notes_done + batch_progress.load(Ordering::Relaxed),
                                     total: self.notes_to_write,
                                 });
                             }
@@ -610,7 +625,10 @@ impl<'p> SectionStream<'p> {
                 notes_done += note_count;
             }
             if self.notes_to_write > 0 {
-                progress(Progress::Notes { done: notes_done, total: self.notes_to_write });
+                progress(Progress::Notes {
+                    done: notes_done,
+                    total: self.notes_to_write,
+                });
             }
         }
         self.note_count.set(notes_done);
@@ -632,25 +650,32 @@ pub(crate) fn render_section(
     trim_sustains: bool,
     precision: f64,
 ) -> Result<Box<RawValue>> {
-    let alt              = section.alt;
+    let alt = section.alt;
     let must_hit_section = section.must_hit_section;
-    let bpm_change       = section.bpm_change;
-    let alt_anim         = section.alt_anim;
+    let bpm_change = section.bpm_change;
+    let alt_anim = section.alt_anim;
     let section_chart_bpm = section.chart_bpm;
-    let start_time_ms    = section.start_time_ms;
-    let start_tick       = section.start_tick;
-    let ms_per_pulse     = section.ms_per_pulse;
-    let ms_per_step      = section.ms_per_step;
-    let threshold_ms     = section.threshold_ms;
+    let start_time_ms = section.start_time_ms;
+    let start_tick = section.start_tick;
+    let ms_per_pulse = section.ms_per_pulse;
+    let ms_per_step = section.ms_per_step;
+    let threshold_ms = section.threshold_ms;
 
     let section_notes: Vec<NoteJson> = section
         .notes
         .into_iter()
         .map(|note| {
             build_note_json(
-                note, alt, must_hit_section, trim_sustains,
-                precision, start_time_ms, start_tick,
-                ms_per_pulse, ms_per_step, threshold_ms,
+                note,
+                alt,
+                must_hit_section,
+                trim_sustains,
+                precision,
+                start_time_ms,
+                start_tick,
+                ms_per_pulse,
+                ms_per_step,
+                threshold_ms,
             )
         })
         .collect();

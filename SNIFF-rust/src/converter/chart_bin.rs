@@ -42,7 +42,9 @@ struct CellKey {
 }
 
 fn pack_key(position: i32, lane: u8, sustain: i32) -> u128 {
-    (((position as i64 + (1 << 31)) as u128) << 40) | ((lane as u128) << 32) | (sustain as u32 as u128)
+    (((position as i64 + (1 << 31)) as u128) << 40)
+        | ((lane as u128) << 32)
+        | (sustain as u32 as u128)
 }
 
 fn unpack_key(key: u128) -> CellKey {
@@ -67,7 +69,11 @@ fn section_keys(section: &mut Section, keeps_sustains: bool) -> Result<Vec<u128>
             section.threshold_ms,
         );
         let lane = note.direction
-            + if note.player { PLAYER_LANE_BASE } else { OPPONENT_LANE_BASE };
+            + if note.player {
+                PLAYER_LANE_BASE
+            } else {
+                OPPONENT_LANE_BASE
+            };
         let sustain = if keeps_sustains { to_i32(sustain)? } else { 0 };
         keys.push(pack_key(to_i32(time)?, lane, sustain));
     }
@@ -92,7 +98,8 @@ impl Cells {
             return;
         }
         if key.sustain > 0 {
-            self.sustains.push((self.positions.len() as i32, key.sustain));
+            self.sustains
+                .push((self.positions.len() as i32, key.sustain));
         }
         self.positions.push(key.position);
         self.lanes.push(key.lane);
@@ -152,7 +159,11 @@ const CRC_TABLE: [u32; 256] = {
         let mut c = n as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
             k += 1;
         }
         table[n] = c;
@@ -162,7 +173,9 @@ const CRC_TABLE: [u32; 256] = {
 };
 
 fn crc32(bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(!0u32, |crc, &b| CRC_TABLE[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8))
+    !bytes.iter().fold(!0u32, |crc, &b| {
+        CRC_TABLE[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8)
+    })
 }
 
 /// Encoder for the loader's `V4Stream.item()` run scheme: an odd header is
@@ -178,7 +191,12 @@ struct RunStream {
 
 impl RunStream {
     fn new(raw: bool) -> Self {
-        Self { raw, out: Vec::new(), literal: Vec::new(), repeat: None }
+        Self {
+            raw,
+            out: Vec::new(),
+            literal: Vec::new(),
+            repeat: None,
+        }
     }
 
     fn push_value(&mut self, value: u64) {
@@ -346,7 +364,10 @@ pub(crate) fn write_chart_bin(
             keys.extend(part);
         }
         if total_notes > 0 {
-            progress(Progress::Notes { done: keys.len(), total: total_notes });
+            progress(Progress::Notes {
+                done: keys.len(),
+                total: total_notes,
+            });
         }
     }
 
@@ -362,11 +383,13 @@ pub(crate) fn write_chart_bin(
         bail!("no playable notes to write");
     }
     if cells.positions.len() > i32::MAX as usize {
-        bail!("{} cells exceeds Chart.bin's 32-bit cell count", cells.positions.len());
+        bail!(
+            "{} cells exceeds Chart.bin's 32-bit cell count",
+            cells.positions.len()
+        );
     }
 
-    let file = fs::File::create(path)
-        .with_context(|| format!("creating {}", path.display()))?;
+    let file = fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut writer = BufWriter::with_capacity(16 * 1024 * 1024, file);
 
     match version {
@@ -375,7 +398,9 @@ pub(crate) fn write_chart_bin(
         _ => write_v5(&mut writer, &cells, &bpm_events, &focus_events)?,
     }
 
-    writer.flush().with_context(|| format!("writing {}", path.display()))?;
+    writer
+        .flush()
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(cells.total)
 }
 

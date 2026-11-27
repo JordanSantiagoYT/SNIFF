@@ -10,16 +10,18 @@
 //   pipeline   — FLP/FSC -> chart JSON orchestration (convert_file)
 //   fsc_export — chart JSON -> FSC orchestration (convert_json_to_fsc)
 
-mod types;
-mod flp;
-mod inspect;
 mod chart;
 mod chart_bin;
-mod pipeline;
+mod flp;
 mod fsc_export;
+mod inspect;
+mod pipeline;
+mod types;
 
 // Re-export everything main.rs references directly.
-pub use types::{ConversionMode, ConversionPreset, OutputFormat, PatternInfo, Progress, Side, Stats};
+pub use fsc_export::convert_json_to_fsc;
 pub use inspect::{inspect, scan_merge_inputs};
 pub use pipeline::convert_file;
-pub use fsc_export::convert_json_to_fsc;
+pub use types::{
+    ConversionMode, ConversionPreset, OutputFormat, PatternInfo, Progress, Side, Stats,
+};

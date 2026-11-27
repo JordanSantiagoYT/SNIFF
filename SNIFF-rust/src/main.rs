@@ -1,11 +1,17 @@
-mod converter;
 mod cli;
+mod converter;
 
 use std::path::PathBuf;
 
 use converter::{convert_file, convert_json_to_fsc, ConversionMode, ConversionPreset};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
+
+const CREDITS: &[(&str, &str)] = &[
+    ("SNIFF (Rust port)", "Jordan Santiago"),
+    ("SNIFF (OG)", "PrincessMtH"),
+    ("IUTK Engine chart format", "IAmCyklus"),
+];
 
 /// Top-level direction: which way the conversion is going.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -78,7 +84,9 @@ fn save_config(state: &PersistedState) {
     }
 }
 
-const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const NOTE_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
 
 /// FL Studio numbering: MIDI 60 is C5.
 fn pitch_name(pitch: u8) -> String {
@@ -129,8 +137,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SNIFF",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([900.0, 700.0]),
+            viewport: egui::ViewportBuilder::default().with_inner_size([900.0, 700.0]),
             ..Default::default()
         },
         Box::new(|_| Ok(Box::<App>::default())),
@@ -161,7 +168,11 @@ impl PipelineInputs {
         match self {
             PipelineInputs::Single(_) | PipelineInputs::SplitDifficulties(_) => &[],
             PipelineInputs::Merge(v) | PipelineInputs::Batch(v) => {
-                if v.is_empty() { &[] } else { &v[1..] }
+                if v.is_empty() {
+                    &[]
+                } else {
+                    &v[1..]
+                }
             }
         }
     }
@@ -237,7 +248,11 @@ impl Default for App {
     fn default() -> Self {
         let saved = load_config();
         Self {
-            direction: if saved.direction == 1 { Direction::ToScore } else { Direction::ToChart },
+            direction: if saved.direction == 1 {
+                Direction::ToScore
+            } else {
+                Direction::ToChart
+            },
             inputs: PipelineInputs::default(),
             output: None,
             score_input: None,
@@ -266,14 +281,12 @@ impl App {
     /// Resizes `preset.bpm_changes` to match the detected marker count.
     fn sync_bpm_changes(&mut self) {
         let count = match &self.inputs {
-            PipelineInputs::Merge(_) => {
-                self.merge_scan_total.unwrap_or_else(|| {
-                    self.patterns
-                        .iter()
-                        .find(|p| p.id == self.preset.pattern_id)
-                        .map_or(0, |p| p.bpm_change_count)
-                })
-            }
+            PipelineInputs::Merge(_) => self.merge_scan_total.unwrap_or_else(|| {
+                self.patterns
+                    .iter()
+                    .find(|p| p.id == self.preset.pattern_id)
+                    .map_or(0, |p| p.bpm_change_count)
+            }),
             _ => self
                 .patterns
                 .iter()
@@ -322,7 +335,9 @@ impl App {
                 let Some(path) = rfd::FileDialog::new()
                     .add_filter("FL Studio project/score", &["flp", "fsc"])
                     .pick_file()
-                else { return };
+                else {
+                    return;
+                };
                 self.output = Some(path.with_extension(self.preset.output_format.extension()));
                 self.inspect_first(&path.clone());
                 self.inputs = match mode {
@@ -334,7 +349,9 @@ impl App {
                 let Some(paths) = rfd::FileDialog::new()
                     .add_filter("FL Studio project/score", &["flp", "fsc"])
                     .pick_files()
-                else { return };
+                else {
+                    return;
+                };
                 if was_empty {
                     if let Some(first) = paths.first() {
                         self.inspect_first(&first.clone());
@@ -358,7 +375,9 @@ impl App {
     fn remove_input(&mut self, index: usize) {
         match &mut self.inputs {
             PipelineInputs::Merge(v) | PipelineInputs::Batch(v) => {
-                if index >= v.len() { return; }
+                if index >= v.len() {
+                    return;
+                }
                 v.remove(index);
                 self.merge_scan_total = None;
                 if index == 0 {
@@ -473,12 +492,12 @@ impl App {
 
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
-            let result = convert_json_to_fsc(
-                &input,
-                &output,
-                &mut |update| { let _ = progress_tx.send(ProgressUpdate::Progress(update)); },
-            );
-            let _ = tx.send(ProgressUpdate::Finished(result.map_err(|e| format!("{e:#}"))));
+            let result = convert_json_to_fsc(&input, &output, &mut |update| {
+                let _ = progress_tx.send(ProgressUpdate::Progress(update));
+            });
+            let _ = tx.send(ProgressUpdate::Finished(
+                result.map_err(|e| format!("{e:#}")),
+            ));
         });
     }
 
@@ -516,7 +535,9 @@ impl App {
                     let _ = progress_tx.send(ProgressUpdate::Progress(update));
                 },
             );
-            let _ = tx.send(ProgressUpdate::Finished(result.map_err(|e| format!("{e:#}"))));
+            let _ = tx.send(ProgressUpdate::Finished(
+                result.map_err(|e| format!("{e:#}")),
+            ));
         });
     }
 
@@ -525,7 +546,11 @@ impl App {
     /// whenever the user interacts with the UI.
     fn save_state(&self) {
         save_config(&PersistedState {
-            direction: if self.direction == Direction::ToScore { 1 } else { 0 },
+            direction: if self.direction == Direction::ToScore {
+                1
+            } else {
+                0
+            },
             preset: self.preset.clone(),
             split_threshold: self.split_threshold,
         });
@@ -557,7 +582,8 @@ impl App {
                             let output_str = match self.direction {
                                 Direction::ToScore => self.score_output.as_ref(),
                                 Direction::ToChart => self.output.as_ref(),
-                            }.map_or_else(
+                            }
+                            .map_or_else(
                                 || "(no output selected)".to_owned(),
                                 |p| p.display().to_string(),
                             );
@@ -595,6 +621,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading("SNIFF");
 
             // --- Direction strip ---
@@ -793,9 +820,9 @@ impl eframe::App for App {
                         ui.label("Output format");
                         for (label, format) in [
                             ("JSON",           converter::OutputFormat::Json),
-                            ("Chart.bin v5",   converter::OutputFormat::ChartBin),
-                            ("Chart.bin v4",   converter::OutputFormat::ChartBinV4),
-                            ("Chart.bin v3",   converter::OutputFormat::ChartBinV3),
+                            ("IUTK v5",   converter::OutputFormat::ChartBin),
+                            ("IUTK v4",   converter::OutputFormat::ChartBinV4),
+                            ("IUTK v3",   converter::OutputFormat::ChartBinV3),
                         ] {
                             if ui.selectable_label(self.preset.output_format == format, label).clicked()
                                 && self.preset.output_format != format
@@ -1039,12 +1066,23 @@ impl eframe::App for App {
                 } // end Direction::ToScore
             } // end match self.direction
 
+            ui.separator();
+            ui.collapsing("Credits", |ui| {
+                for (role, name) in CREDITS {
+                    ui.horizontal(|ui| {
+                        ui.label(*role);
+                        ui.monospace(*name);
+                    });
+                }
+            });
+
             // Persist UI state after every interaction. egui only calls
             // update() on actual input events or repaint requests, so this
             // won't hammer the disk during idle.
             if !self.converting {
                 self.save_state();
             }
+            });
         });
     }
 }
