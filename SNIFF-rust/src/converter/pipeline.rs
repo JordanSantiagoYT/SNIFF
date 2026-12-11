@@ -33,6 +33,7 @@ use super::{
         PITCH_MUST_HIT_TRUE,
     },
     inspect::{find_difficulty_patterns, inspect},
+    playlist::Playlist,
     types::{ConversionMode, ConversionPreset, Progress, Stats, PROGRESS_BATCH},
 };
 
@@ -108,6 +109,33 @@ pub fn convert_file(
             let mut stats = convert_chart(
                 project.notes,
                 project.ppq,
+                preset,
+                &song,
+                output,
+                "",
+                split_threshold,
+                &mut progress,
+                flp_bpm,
+            )?;
+            stats.time = start_time.elapsed().as_micros() as f64 / 1000.0;
+            Ok(stats)
+        }
+
+        // -----------------------------------------------------------------
+        ConversionMode::Playlist => {
+            progress(Progress::Stage("Reading FLP"));
+            let bytes = mmap_file(primary_input)?;
+            progress(Progress::Stage("Flattening playlist"));
+            let playlist = Playlist::parse(&bytes)?;
+            let notes = playlist.flatten(preset)?;
+            let flp_bpm = playlist
+                .bpm
+                .or(preset.base_bpm_override)
+                .context("No tempo event found — enable 'Override starting BPM' and set a BPM")?;
+            let song = song_name_from(preset, primary_input);
+            let mut stats = convert_chart(
+                notes,
+                playlist.ppq,
                 preset,
                 &song,
                 output,

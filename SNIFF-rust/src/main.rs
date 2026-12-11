@@ -3,7 +3,7 @@ mod converter;
 
 use std::path::PathBuf;
 
-use converter::{convert_file, convert_json_to_fsc, ConversionMode, ConversionPreset};
+use converter::{convert_file, convert_json_to_fsc, ConversionMode, ConversionPreset, ChannelRole};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
@@ -154,19 +154,24 @@ enum PipelineInputs {
     SplitDifficulties(Option<PathBuf>),
     /// Multiple FLPs, each converted independently into an output directory.
     Batch(Vec<PathBuf>),
+    Playlist(Option<PathBuf>),
 }
 
 impl PipelineInputs {
     fn primary(&self) -> Option<&PathBuf> {
         match self {
-            PipelineInputs::Single(p) | PipelineInputs::SplitDifficulties(p) => p.as_ref(),
+            PipelineInputs::Single(p)
+            | PipelineInputs::SplitDifficulties(p)
+            | PipelineInputs::Playlist(p) => p.as_ref(),
             PipelineInputs::Merge(v) | PipelineInputs::Batch(v) => v.first(),
         }
     }
 
     fn extra(&self) -> &[PathBuf] {
         match self {
-            PipelineInputs::Single(_) | PipelineInputs::SplitDifficulties(_) => &[],
+            PipelineInputs::Single(_)
+            | PipelineInputs::SplitDifficulties(_)
+            | PipelineInputs::Playlist(_) => &[],
             PipelineInputs::Merge(v) | PipelineInputs::Batch(v) => {
                 if v.is_empty() {
                     &[]
@@ -183,16 +188,21 @@ impl PipelineInputs {
             PipelineInputs::Merge(_) => ConversionMode::Merge,
             PipelineInputs::SplitDifficulties(_) => ConversionMode::SplitDifficulties,
             PipelineInputs::Batch(_) => ConversionMode::Batch,
+            PipelineInputs::Playlist(_) => ConversionMode::Playlist,
         }
     }
 
     /// Returns a display string summarising the selected inputs.
     fn display(&self) -> String {
         match self {
-            PipelineInputs::Single(None) | PipelineInputs::SplitDifficulties(None) => {
+            PipelineInputs::Single(None)
+            | PipelineInputs::SplitDifficulties(None)
+            | PipelineInputs::Playlist(None) => {
                 "No input selected".to_owned()
             }
-            PipelineInputs::Single(Some(p)) | PipelineInputs::SplitDifficulties(Some(p)) => {
+            PipelineInputs::Single(Some(p))
+            | PipelineInputs::SplitDifficulties(Some(p))
+            | PipelineInputs::Playlist(Some(p)) => {
                 p.display().to_string()
             }
             PipelineInputs::Merge(v) | PipelineInputs::Batch(v) if v.is_empty() => {
@@ -242,6 +252,7 @@ struct App {
     /// Merge mode: total bpm_change_count across all inputs after a scan.
     /// None means the scan hasn't run yet (UI shows the first-file count).
     merge_scan_total: Option<usize>,
+    playlist: Option<converter::PlaylistInfo>,
 }
 
 impl Default for App {
@@ -268,6 +279,7 @@ impl Default for App {
             progress_rx: None,
             split_threshold: saved.split_threshold,
             merge_scan_total: None,
+            playlist: None,
         }
     }
 }
@@ -281,6 +293,7 @@ impl App {
     /// Resizes `preset.bpm_changes` to match the detected marker count.
     fn sync_bpm_changes(&mut self) {
         let count = match &self.inputs {
+            PipelineInputs::Playlist(_) => self.playlist_bpm_markers(),
             PipelineInputs::Merge(_) => self.merge_scan_total.unwrap_or_else(|| {
                 self.patterns
                     .iter()
@@ -295,6 +308,34 @@ impl App {
         };
         let default = self.detected_bpm.unwrap_or(120.0);
         self.preset.bpm_changes.resize(count, default);
+    }
+
+    fn playlist_bpm_markers(&self) -> usize {
+        let Some(playlist) = &self.playlist else { return 0 };
+        playlist
+            .channels
+            .iter()
+            .filter(|t| self.preset.channel_roles.contains(&(t.id, ChannelRole::Sniff)))
+            .map(|t| t.bpm_markers)
+            .sum()
+    }
+
+    fn reload_playlist(&mut self) {
+        self.preset.channel_roles.clear();
+        self.refresh_playlist();
+    }
+
+    fn refresh_playlist(&mut self) {
+        self.playlist = None;
+        let PipelineInputs::Playlist(Some(path)) = &self.inputs else { return };
+        match converter::inspect_playlist(path, self.preset.skip_muted) {
+            Ok(playlist) => {
+                self.detected_bpm = playlist.bpm;
+                self.playlist = Some(playlist);
+                self.sync_bpm_changes();
+            }
+            Err(error) => self.status = format!("Could not read playlist: {error:#}"),
+        }
     }
 
     /// Inspect the first input and populate patterns/BPM. Called after any
@@ -331,7 +372,9 @@ impl App {
         };
 
         match mode {
-            ConversionMode::Single | ConversionMode::SplitDifficulties => {
+            ConversionMode::Single
+            | ConversionMode::SplitDifficulties
+            | ConversionMode::Playlist => {
                 let Some(path) = rfd::FileDialog::new()
                     .add_filter("FL Studio project/score", &["flp", "fsc"])
                     .pick_file()
@@ -342,8 +385,10 @@ impl App {
                 self.inspect_first(&path.clone());
                 self.inputs = match mode {
                     ConversionMode::Single => PipelineInputs::Single(Some(path)),
+                    ConversionMode::Playlist => PipelineInputs::Playlist(Some(path)),
                     _ => PipelineInputs::SplitDifficulties(Some(path)),
                 };
+                self.reload_playlist();
             }
             ConversionMode::Merge | ConversionMode::Batch => {
                 let Some(paths) = rfd::FileDialog::new()
@@ -408,7 +453,9 @@ impl App {
             ConversionMode::Merge => PipelineInputs::Merge(first.into_iter().collect()),
             ConversionMode::SplitDifficulties => PipelineInputs::SplitDifficulties(first),
             ConversionMode::Batch => PipelineInputs::Batch(first.into_iter().collect()),
+            ConversionMode::Playlist => PipelineInputs::Playlist(first),
         };
+        self.reload_playlist();
         if let Some(first_path) = self.inputs.primary() {
             self.output = match self.inputs.mode() {
                 ConversionMode::Batch => first_path.parent().map(|p| p.to_path_buf()),
@@ -648,6 +695,7 @@ impl eframe::App for App {
                                 ("Merge Inputs",       ConversionMode::Merge),
                                 ("Split Difficulties", ConversionMode::SplitDifficulties),
                                 ("Batch",              ConversionMode::Batch),
+                                ("Playlist",           ConversionMode::Playlist),
                             ] {
                                 if ui.selectable_label(self.inputs.mode() == mode, label).clicked()
                                     && self.inputs.mode() != mode
@@ -672,6 +720,9 @@ impl eframe::App for App {
                             ConversionMode::SplitDifficulties => {
                                 ui.label("One FLP, up to three JSONs. Patterns whose names contain 'easy', 'normal', or 'hard' (case-insensitive) are each written to their own file.");
                             }
+                            ConversionMode::Playlist => {
+                                ui.label("One FLP, charted from the current arrangement. Pick a role for each channel below.");
+                            }
                             ConversionMode::Batch => {
                                 ui.label("Multiple FLPs converted independently, each written to the output directory.");
                             }
@@ -680,7 +731,9 @@ impl eframe::App for App {
 
                     // --- Input / output pickers ---
                     match self.inputs.mode() {
-                        ConversionMode::Single | ConversionMode::SplitDifficulties => {
+                        ConversionMode::Single
+                        | ConversionMode::SplitDifficulties
+                        | ConversionMode::Playlist => {
                             ui.horizontal(|ui| {
                                 if ui.add_enabled(!self.converting, egui::Button::new("Choose FLP / FSC...")).clicked() {
                                     self.pick_input();
@@ -723,6 +776,55 @@ impl eframe::App for App {
                             if ui.add_enabled(!self.converting, egui::Button::new("+ Add FLP / FSC...")).clicked() {
                                 self.pick_input();
                             }
+                        }
+                    }
+                    if matches!(self.inputs, PipelineInputs::Playlist(_)) {
+                        ui.checkbox(&mut self.preset.skip_muted, "Skip muted clips and tracks");
+                        if self.playlist.as_ref().is_some_and(|p| p.skip_muted != self.preset.skip_muted) {
+                            self.refresh_playlist();
+                        }
+                    }
+                    if matches!(self.inputs, PipelineInputs::Playlist(_)) {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.preset.random_lanes, "Random pitch-to-lane layout");
+                            if self.preset.random_lanes {
+                                ui.label("Seed");
+                                ui.add(egui::DragValue::new(&mut self.preset.lane_seed));
+                                if ui.button("Reroll").clicked() {
+                                    self.preset.lane_seed = converter::random_seed();
+                                }
+                            }
+                        });
+                    }
+                    if let Some(playlist) = &self.playlist {
+                        let mut changed = false;
+                        ui.label(format!("Channels in {:?}", playlist.arrangement));
+                        egui::ScrollArea::vertical()
+                            .id_salt("channel_roles_scroll")
+                            .max_height(ui.text_style_height(&egui::TextStyle::Body) * 10.0)
+                            .show(ui, |ui| {
+                                for channel in &playlist.channels {
+                                    let roles = &mut self.preset.channel_roles;
+                                    let mut role = roles
+                                        .iter()
+                                        .find(|(n, _)| *n == channel.id)
+                                        .map_or(ChannelRole::Skip, |(_, r)| *r);
+                                    let before = role;
+                                    ui.horizontal(|ui| {
+                                        for (value, label) in ChannelRole::ALL {
+                                            ui.selectable_value(&mut role, value, label);
+                                        }
+                                        ui.label(format!("{} ({} notes)", channel.name, channel.notes));
+                                    });
+                                    if role != before {
+                                        roles.retain(|(n, _)| *n != channel.id);
+                                        roles.push((channel.id, role));
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        if changed {
+                            self.sync_bpm_changes();
                         }
                     }
                     ui.horizontal(|ui| {
@@ -840,7 +942,9 @@ impl eframe::App for App {
                     ui.horizontal(|ui| {
                         ui.label("Alt note marker");
                         ui.add(pitch_drag(&mut self.preset.alt_marker_pitch));
-                        if !matches!(self.inputs, PipelineInputs::SplitDifficulties(_)) {
+                        if matches!(self.inputs, PipelineInputs::Playlist(_)) {
+                            ui.label("Pattern: from playlist");
+                        } else if !matches!(self.inputs, PipelineInputs::SplitDifficulties(_)) {
                             ui.label("Pattern");
                             if self.patterns.is_empty() {
                                 ui.add(egui::DragValue::new(&mut self.preset.pattern_id).range(0..=u16::MAX));
@@ -914,6 +1018,9 @@ impl eframe::App for App {
 
                     ui.collapsing("BPM changes (G#4 markers)", |ui| {
                         let detected_count = match &self.inputs {
+                            PipelineInputs::Playlist(_) => {
+                                self.playlist.as_ref().map(|_| self.playlist_bpm_markers())
+                            }
                             PipelineInputs::Merge(_) => self.merge_scan_total.or_else(|| {
                                 self.patterns
                                     .iter()

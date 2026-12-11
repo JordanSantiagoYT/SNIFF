@@ -16,12 +16,15 @@ mod flp;
 mod fsc_export;
 mod inspect;
 mod pipeline;
+mod playlist;
 mod types;
 
 // Re-export everything main.rs references directly.
 pub use fsc_export::convert_json_to_fsc;
 pub use inspect::{inspect, scan_merge_inputs};
 pub use pipeline::convert_file;
+pub use playlist::{inspect_playlist, random_seed};
 pub use types::{
-    ConversionMode, ConversionPreset, OutputFormat, PatternInfo, Progress, Side, Stats,
+    ConversionMode, ConversionPreset, OutputFormat, PatternInfo, PlaylistInfo, Progress, Side, Stats,
+    ChannelRole,
 };

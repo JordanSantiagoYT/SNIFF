@@ -13,13 +13,14 @@
 // the FLP's pattern names. If no match is found, an error is printed and
 // the process exits.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 
+use anyhow::Context;
 use clap::Parser;
 
 use crate::converter::{
-    convert_file, convert_json_to_fsc, inspect, ConversionMode, ConversionPreset, OutputFormat,
+    convert_file, convert_json_to_fsc, inspect, inspect_playlist, ConversionMode, ChannelRole, ConversionPreset, OutputFormat,
     Progress,
 };
 
@@ -40,11 +41,11 @@ pub struct Cli {
     pub inputs: Vec<PathBuf>,
 
     /// Output file (Chart JSON or FSC) or output directory (batch mode).
-    #[arg(short = 'o', long)]
-    pub output: PathBuf,
+    #[arg(short = 'o', long, required_unless_present = "list_channels")]
+    pub output: Option<PathBuf>,
 
     /// Pipeline mode. Defaults to 'single' for one input, 'merge' for multiple.
-    /// Accepted values: single, merge, split, batch.
+    /// Accepted values: single, merge, split, batch, playlist.
     /// Ignored when converting JSON -> FSC (always single input).
     #[arg(long, value_name = "MODE")]
     pub mode: Option<String>,
@@ -53,6 +54,26 @@ pub struct Cli {
     /// Defaults to the first pattern in the file if omitted.
     #[arg(long, value_name = "NAME")]
     pub pattern: Option<String>,
+
+    /// Chart a channel (plugin): NAME or ID, then =bf, =opp or =sniff. Repeatable.
+    #[arg(long, value_name = "CHANNEL=ROLE")]
+    pub channel: Vec<String>,
+
+    /// Print the channels that play notes in the playlist, then exit.
+    #[arg(long)]
+    pub list_channels: bool,
+
+    /// Also chart muted playlist clips and muted tracks.
+    #[arg(long)]
+    pub include_muted: bool,
+
+    /// Seed for the random pitch-to-lane layout shared by bf and opp. Default: 0.
+    #[arg(long, value_name = "N")]
+    pub seed: Option<u64>,
+
+    /// Use pitch % 4 for bf/opp lanes instead of a random layout.
+    #[arg(long)]
+    pub pitch_lanes: bool,
 
     /// Song name embedded in the output JSON.
     #[arg(long, value_name = "NAME")]
@@ -118,6 +139,39 @@ pub struct Cli {
     pub split: Option<u64>,
 }
 
+impl Cli {
+    fn output(&self) -> &Path {
+        self.output.as_deref().unwrap_or(Path::new(""))
+    }
+}
+
+fn resolve_channels(cli: &Cli) -> anyhow::Result<Vec<(u16, ChannelRole)>> {
+    let info = inspect_playlist(&cli.inputs[0], !cli.include_muted)?;
+    let mut roles = Vec::new();
+    for spec in &cli.channel {
+        let (wanted, role) = spec
+            .rsplit_once('=')
+            .with_context(|| format!("--channel {spec:?} should look like NAME=bf"))?;
+        let role = match role.to_lowercase().as_str() {
+            "bf" => ChannelRole::Bf,
+            "opp" => ChannelRole::Opponent,
+            "sniff" => ChannelRole::Sniff,
+            other => anyhow::bail!("unknown channel role {other:?} — use bf, opp or sniff"),
+        };
+        let before = roles.len();
+        roles.extend(
+            info.channels
+                .iter()
+                .filter(|c| c.name.eq_ignore_ascii_case(wanted) || wanted.parse() == Ok(c.id))
+                .map(|c| (c.id, role)),
+        );
+        if roles.len() == before {
+            anyhow::bail!("no channel with notes matches {wanted:?} (see --list-channels)");
+        }
+    }
+    Ok(roles)
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
@@ -143,6 +197,18 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
         .map(|e| e.eq_ignore_ascii_case("json"))
         .unwrap_or(false);
 
+    if cli.list_channels {
+        let info = inspect_playlist(first, !cli.include_muted)?;
+        println!("Arrangement: {:?}  clip_flags={:04X?}", info.arrangement, info.clip_flags);
+        for c in &info.channels {
+            println!(
+                "{:>3}  {:?}  notes={} bpm_markers={}",
+                c.id, c.name, c.notes, c.bpm_markers
+            );
+        }
+        return Ok(());
+    }
+
     if is_to_score {
         run_to_score(cli, first)
     } else {
@@ -160,7 +226,7 @@ fn run_to_score(cli: &Cli, input: &PathBuf) -> anyhow::Result<()> {
     }
 
     let mut last_stage = String::new();
-    let stats = convert_json_to_fsc(input, &cli.output, &mut |p| {
+    let stats = convert_json_to_fsc(input, cli.output(), &mut |p| {
         if let Progress::Stage(s) = p {
             last_stage = s.to_owned();
         }
@@ -170,7 +236,7 @@ fn run_to_score(cli: &Cli, input: &PathBuf) -> anyhow::Result<()> {
         "Wrote {} notes in {} sections to {} in {:.1} ms",
         stats.notes,
         stats.sections,
-        cli.output.display(),
+        cli.output().display(),
         stats.time,
     );
     Ok(())
@@ -228,6 +294,12 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
         };
     }
 
+    preset.skip_muted = !cli.include_muted;
+    preset.random_lanes = !cli.pitch_lanes;
+    if let Some(seed) = cli.seed {
+        preset.lane_seed = seed;
+    }
+
     // Resolve pipeline mode.
     let mode = resolve_mode(cli)?;
 
@@ -258,6 +330,10 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
         preset.pattern_id = pattern.id;
     }
 
+    if !cli.channel.is_empty() {
+        preset.channel_roles = resolve_channels(cli)?;
+    }
+
     // Split primary from extras.
     let (primary, extra) = cli.inputs.split_first().expect("at least one input");
     let extra: Vec<PathBuf> = extra.to_vec();
@@ -266,7 +342,7 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
     let stats = convert_file(
         primary,
         &extra,
-        &cli.output,
+        cli.output(),
         &preset,
         &mode,
         cli.split,
@@ -286,7 +362,7 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
         "Wrote {} notes in {} sections to {}{} in {:.1} ms{}",
         stats.notes,
         stats.sections,
-        cli.output.display(),
+        cli.output().display(),
         file_suffix,
         stats.time,
         stats.warnings,
@@ -305,12 +381,14 @@ fn resolve_mode(cli: &Cli) -> anyhow::Result<ConversionMode> {
             "merge" => Ok(ConversionMode::Merge),
             "split" => Ok(ConversionMode::SplitDifficulties),
             "batch" => Ok(ConversionMode::Batch),
+            "playlist" => Ok(ConversionMode::Playlist),
             other => anyhow::bail!(
-                "unknown mode {:?} — accepted values: single, merge, split, batch",
+                "unknown mode {:?} — accepted values: single, merge, split, batch, playlist",
                 other
             ),
         },
         // Default: single for one input, merge for multiple.
+        None if !cli.channel.is_empty() => Ok(ConversionMode::Playlist),
         None => {
             if cli.inputs.len() > 1 {
                 Ok(ConversionMode::Merge)

@@ -123,28 +123,25 @@ impl<'a> EventReader<'a> {
             0..=63 => FlEvent::Byte(id, take(self.bytes, &mut self.at, 1)?[0]),
             64..=127 => FlEvent::Word(id, take_u16(self.bytes, &mut self.at)?),
 
-            // FL Studio 25 introduced event 0xAC (172) with a non-standard layout
-            // that doesn't fit the dword (128-191) framing it would otherwise imply.
-            // Actual layout (confirmed by binary inspection):
-            //   u32  — 4-byte unknown field (flags or subtype)
-            //   u8   — byte length of the following UTF-16LE string
-            //   [u8] — UTF-16LE string of that many bytes (e.g. "FL Studio 25.2.3.5171.5171")
-            //
-            // Without this special case the parser reads only 4 bytes (the dword),
-            // then misinterprets the remaining payload as subsequent event IDs, causing
-            // every downstream event (including EVENT_FINE_TEMPO / BPM) to be missed.
-            // We emit the whole payload as Data so the `_ => {}` arms ignore it cleanly.
+            // Extended events (0xAC) contain a 4-byte event ID.
+            // The ID's highest nibble determines the payload size:
+            // 0–3 = 1 byte, 4–7 = 2 bytes, 8–B = 4 bytes,
+            // and C–F = variable-length data (varint length prefix).
             0xAC => {
-                // skip 4-byte unknown field, then read 1-byte string length
-                take(self.bytes, &mut self.at, 4).context("0xAC event: truncated u32 field")?;
-                let strlen = take(self.bytes, &mut self.at, 1)
-                    .context("0xAC event: truncated strlen byte")?[0]
-                    as usize;
-                FlEvent::Data(
-                    id,
-                    take(self.bytes, &mut self.at, strlen)
-                        .context("0xAC event: truncated UTF-16 string payload")?,
-                )
+                let extended_id = take_u32(self.bytes, &mut self.at)?;
+                let class = (extended_id >> 28) as u8;
+
+                let payload = match class {
+                    0..=3 => take(self.bytes, &mut self.at, 1)?,
+                    4..=7 => take(self.bytes, &mut self.at, 2)?,
+                    8..=11 => take(self.bytes, &mut self.at, 4)?,
+                    _ => {
+                        let len = take_varint(self.bytes, &mut self.at)?;
+                        take(self.bytes, &mut self.at, len)?
+                    }
+                };
+
+                FlEvent::Data(id, payload)
             }
 
             128..=191 => FlEvent::Dword(id, take_u32(self.bytes, &mut self.at)?),

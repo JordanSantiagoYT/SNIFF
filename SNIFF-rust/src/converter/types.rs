@@ -24,6 +24,8 @@ pub enum ConversionMode {
     SplitDifficulties,
     /// Multiple FLPs, one output JSON per input written to a target directory.
     Batch,
+    /// One FLP, charted from the current arrangement's playlist, split by channel.
+    Playlist,
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +128,39 @@ pub struct PitchMapping {
     pub direction: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelRole {
+    Skip,
+    Bf,
+    Opponent,
+    Sniff,
+}
+
+impl ChannelRole {
+    pub const ALL: [(ChannelRole, &'static str); 4] = [
+        (ChannelRole::Skip, "Skip"),
+        (ChannelRole::Bf, "BF"),
+        (ChannelRole::Opponent, "Opponent"),
+        (ChannelRole::Sniff, "SNIFF notes"),
+    ];
+}
+
+#[derive(Clone, Debug)]
+pub struct ChannelInfo {
+    pub id: u16,
+    pub name: String,
+    pub notes: usize,
+    pub bpm_markers: usize,
+}
+
+pub struct PlaylistInfo {
+    pub arrangement: String,
+    pub bpm: Option<f64>,
+    pub clip_flags: Vec<u16>,
+    pub skip_muted: bool,
+    pub channels: Vec<ChannelInfo>,
+}
+
 /// All user-configurable settings that control a single conversion run.
 /// Serializable so it can be saved/loaded as a JSON preset file.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -163,6 +198,11 @@ pub struct ConversionPreset {
     /// Overrides the starting base BPM instead of reading it from the FLP.
     /// `None` = use the FLP's own tempo event (default).
     pub base_bpm_override: Option<f64>,
+    pub skip_muted: bool,
+    pub random_lanes: bool,
+    pub lane_seed: u64,
+    #[serde(skip)]
+    pub channel_roles: Vec<(u16, ChannelRole)>,
 }
 
 impl Default for ConversionPreset {
@@ -204,6 +244,10 @@ impl Default for ConversionPreset {
             mapping,
             bpm_changes: Vec::new(),
             base_bpm_override: None,
+            skip_muted: true,
+            random_lanes: true,
+            lane_seed: 0,
+            channel_roles: Vec::new(),
         }
     }
 }
