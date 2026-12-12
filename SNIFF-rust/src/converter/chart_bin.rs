@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 
 use super::{
-    chart::{resolve_note_timing, Section, PARALLEL_RENDER_CHUNK},
+    chart::{resolve_note_timing, ChartNote, Section, PARALLEL_RENDER_CHUNK},
     types::Progress,
 };
 
@@ -91,6 +91,22 @@ struct Cells {
 }
 
 impl Cells {
+    fn push_many(&mut self, key: CellKey, copies: u64) {
+        self.total += copies;
+        if self.last == Some(key) {
+            *self.counts.last_mut().expect("last key implies a cell") += copies;
+            return;
+        }
+        if key.sustain > 0 {
+            self.sustains
+                .push((self.positions.len() as i32, key.sustain));
+        }
+        self.positions.push(key.position);
+        self.lanes.push(key.lane);
+        self.counts.push(copies);
+        self.last = Some(key);
+    }
+
     fn push(&mut self, key: CellKey) {
         self.total += 1;
         if self.last == Some(key) {
@@ -434,4 +450,110 @@ fn write_v5(
     write_events(writer, bpm_events)?;
     write_events(writer, focus_events)?;
     Ok(())
+}
+
+pub(crate) struct ChartBinStream {
+    version: u8,
+    cells: Cells,
+    carry: Vec<(u128, u64)>,
+    bpm_events: Vec<(f64, f64)>,
+    focus_events: Vec<(f64, f64)>,
+}
+
+impl ChartBinStream {
+    pub(crate) fn new(version: u8, sections: &[Section]) -> Self {
+        let any_bpm_change = sections.iter().any(|s| s.bpm_change);
+        let mut bpm_events = Vec::new();
+        let mut focus_events = Vec::new();
+        let mut previous_focus: Option<bool> = None;
+        for (index, section) in sections.iter().enumerate() {
+            let event_time = to_units(section.start_time_ms);
+            if any_bpm_change && (index == 0 || section.bpm_change) {
+                bpm_events.push((event_time, section.chart_bpm));
+            }
+            if previous_focus != Some(section.must_hit_section) {
+                previous_focus = Some(section.must_hit_section);
+                focus_events.push((event_time, if section.must_hit_section { 1.0 } else { 0.0 }));
+            }
+        }
+        Self {
+            version,
+            cells: Cells::default(),
+            carry: Vec::new(),
+            bpm_events,
+            focus_events,
+        }
+    }
+
+    pub(crate) fn push_section(
+        &mut self,
+        section: &Section,
+        notes: &[(ChartNote, u32)],
+    ) -> Result<()> {
+        let keeps_sustains = self.version >= 5;
+        let keys: Vec<(u128, u64)> = notes
+            .par_iter()
+            .map(|(note, copies)| -> Result<(u128, u64)> {
+                let (time, sustain, _) = resolve_note_timing(
+                    note,
+                    section.must_hit_section,
+                    section.start_time_ms,
+                    section.start_tick,
+                    section.ms_per_pulse,
+                    section.ms_per_step,
+                    section.threshold_ms,
+                );
+                let lane = note.direction
+                    + if note.player {
+                        PLAYER_LANE_BASE
+                    } else {
+                        OPPONENT_LANE_BASE
+                    };
+                let sustain = if keeps_sustains { to_i32(sustain)? } else { 0 };
+                Ok((pack_key(to_i32(time)?, lane, sustain), u64::from(*copies)))
+            })
+            .collect::<Result<_>>()?;
+        self.carry.extend(keys);
+        self.carry.par_sort_unstable_by_key(|entry| entry.0);
+        let Some(&(last, _)) = self.carry.last() else {
+            return Ok(());
+        };
+        let last_position = unpack_key(last).position;
+        let settled = self
+            .carry
+            .partition_point(|&(key, _)| unpack_key(key).position < last_position);
+        for &(key, copies) in &self.carry[..settled] {
+            self.cells.push_many(unpack_key(key), copies);
+        }
+        self.carry.drain(..settled);
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self, path: &Path) -> Result<u64> {
+        for (key, copies) in std::mem::take(&mut self.carry) {
+            self.cells.push_many(unpack_key(key), copies);
+        }
+        let cells = &self.cells;
+        if cells.total == 0 {
+            bail!("no playable notes to write");
+        }
+        if cells.positions.len() > i32::MAX as usize {
+            bail!(
+                "{} cells exceeds Chart.bin's 32-bit cell count",
+                cells.positions.len()
+            );
+        }
+        let file =
+            fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        let mut writer = BufWriter::with_capacity(16 * 1024 * 1024, file);
+        match self.version {
+            3 => write_v3(&mut writer, cells)?,
+            4 => write_v4(&mut writer, cells)?,
+            _ => write_v5(&mut writer, cells, &self.bpm_events, &self.focus_events)?,
+        }
+        writer
+            .flush()
+            .with_context(|| format!("writing {}", path.display()))?;
+        Ok(cells.total)
+    }
 }

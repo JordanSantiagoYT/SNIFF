@@ -23,7 +23,7 @@ mod types;
 pub use fsc_export::convert_json_to_fsc;
 pub use inspect::{inspect, scan_merge_inputs};
 pub use pipeline::convert_file;
-pub use playlist::{inspect_playlist, random_seed};
+pub use playlist::{convert_playlist_streaming, inspect_playlist, StreamOptions, random_seed};
 pub use types::{
     ConversionMode, ConversionPreset, OutputFormat, PatternInfo, PlaylistInfo, Progress, Side, Stats,
     ChannelRole,

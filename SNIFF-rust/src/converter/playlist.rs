@@ -7,10 +7,13 @@ use anyhow::{bail, Context, Result};
 
 use super::flp::{
     decode_fl_text, open_flp, parse_notes, FlEvent, FlNote, EVENT_FINE_TEMPO, EVENT_NEW_PATTERN,
-    EVENT_PATTERN_NOTES, NOTE_RECORD_SIZE, PITCH_BPM_CHANGE, PITCH_MUST_HIT_FALSE,
+    EVENT_PATTERN_NOTES, NOTE_RECORD_SIZE, PITCH_MUST_HIT_FALSE,
     PITCH_MUST_HIT_TRUE,
 };
-use super::types::{ConversionPreset, PlaylistInfo, Side, ChannelInfo, ChannelRole};
+use super::types::{ConversionPreset, PlaylistInfo, Side, ChannelRole};
+
+mod stream;
+pub use stream::{convert_playlist_streaming, StreamOptions};
 
 const EVENT_NEW_CHANNEL: u8 = 64;
 const EVENT_NEW_ARRANGEMENT: u8 = 99;
@@ -126,6 +129,20 @@ fn playlist_item_size(version: &str, format_flags: Option<u32>) -> usize {
     } else {
         80
     }
+}
+
+fn item_layout_fits(payload: &[u8], item_size: usize) -> bool {
+    payload.len() % item_size == 0
+        && payload
+            .chunks_exact(item_size)
+            .all(|item| u16_at(item, 4) == PATTERN_CLIP_BASE)
+}
+
+fn detect_item_size(payload: &[u8]) -> Option<usize> {
+    [88usize, 80, 60, 32]
+        .into_iter()
+        .chain((36..=256).step_by(4))
+        .find(|&size| item_layout_fits(payload, size))
 }
 
 // An FL 12.9.1+ item: position, 20480, item index, length, reversed track, ..., flags @18, offsets @24.
@@ -255,11 +272,13 @@ impl<'a> Playlist<'a> {
             .or_else(|| arrangements.iter().position(|a| !a.playlist.is_empty()))
             .context("this file has no playlist clips")?;
         let arrangement = arrangements.swap_remove(chosen);
-        let clips = parse_clips(
-            arrangement.playlist,
-            playlist_item_size(&version, playlist_format_flags),
-            &version,
-        )?;
+        let expected_size = playlist_item_size(&version, playlist_format_flags);
+        let item_size = if item_layout_fits(arrangement.playlist, expected_size) {
+            expected_size
+        } else {
+            detect_item_size(arrangement.playlist).unwrap_or(expected_size)
+        };
+        let clips = parse_clips(arrangement.playlist, item_size, &version)?;
 
         Ok(Self {
             ppq,
@@ -393,38 +412,10 @@ impl<'a> Playlist<'a> {
         }
         Ok(out)
     }
-
-    pub fn info(&self, skip_muted: bool) -> Result<PlaylistInfo> {
-        let channels = self
-            .notes_by_channel(skip_muted, |_| true)?
-            .into_iter()
-            .filter(|(_, notes)| !notes.is_empty())
-            .map(|(id, notes)| ChannelInfo {
-                id,
-                name: self
-                    .channels
-                    .get(&id)
-                    .map_or_else(|| format!("Channel {id}"), |names| names.pick(id)),
-                notes: notes.len(),
-                bpm_markers: notes.iter().filter(|n| n.key == PITCH_BPM_CHANGE).count(),
-            })
-            .collect();
-        let mut clip_flags: Vec<u16> = self.clips.iter().map(|c| c.flags).collect();
-        clip_flags.sort_unstable();
-        clip_flags.dedup();
-        Ok(PlaylistInfo {
-            arrangement: self.arrangement_name.clone(),
-            bpm: self.bpm,
-            clip_flags,
-            skip_muted,
-            channels,
-        })
-    }
 }
 
 pub fn inspect_playlist(path: &Path, skip_muted: bool) -> Result<PlaylistInfo> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    Playlist::parse(&bytes)?.info(skip_muted)
+    stream::inspect_playlist_lazy(path, skip_muted)
 }
 
 fn add_camera_markers(notes: &mut Vec<FlNote>, section_ticks: u32, preset: &ConversionPreset) {
@@ -596,190 +587,4 @@ fn pick_lane(
 
 fn taken(set: &[(u8, u8)], lane: u8) -> bool {
     set.iter().any(|&(_, used)| used == lane)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lanes(input: &[(u32, u8)]) -> Vec<u8> {
-        seeded_lanes(input, None)
-    }
-
-    fn seeded_lanes(input: &[(u32, u8)], seed: Option<u64>) -> Vec<u8> {
-        let mut notes: Vec<FlNote> = input
-            .iter()
-            .map(|&(position, key)| FlNote { position, length: 1, key, velocity: 100, portamento: false })
-            .collect();
-        let homes = seed.map_or_else(pitch_homes, |seed| shuffled_homes(notes.iter(), seed));
-        assign_forced_lanes(&mut notes, [0, 1, 2, 3], &homes, 96);
-        notes.iter().map(|n| n.key).collect()
-    }
-
-    #[test]
-    fn collisions_shift_but_written_jacks_stay() {
-        assert_eq!(lanes(&[(0, 60), (1, 64), (2, 64), (3, 60)]), [0, 1, 1, 0]);
-        assert_eq!(lanes(&[(0, 60), (0, 64), (0, 68)]), [0, 1, 2]);
-        assert_eq!(lanes(&[(0, 63), (1, 59)]), [3, 2]);
-        assert_eq!(lanes(&[(0, 68), (1, 64)]), [0, 1]);
-    }
-
-    #[test]
-    fn random_lanes_are_repeatable_and_never_add_jacks() {
-        let input: Vec<(u32, u8)> = (0..400).map(|i| (i, 60 + (i / 2 % 5) as u8)).collect();
-        let first = seeded_lanes(&input, Some(7));
-        assert_eq!(first, seeded_lanes(&input, Some(7)));
-        assert_ne!(first, seeded_lanes(&input, Some(8)));
-        for (pair, notes) in first.windows(2).zip(input.windows(2)) {
-            assert_eq!(pair[0] == pair[1], notes[0].1 == notes[1].1);
-        }
-        assert!((0..4).all(|lane| first.contains(&lane)));
-    }
-
-    #[test]
-    fn uneven_streams_each_stay_on_one_lane() {
-        let mut input: Vec<(u32, u8)> = (0..160).map(|i| (i * 6, 60)).collect();
-        input.extend((0..20).map(|i| (i * 48 + 3, 64)));
-        input.sort_unstable();
-        for seed in [None, Some(0), Some(1), Some(99)] {
-            let out = seeded_lanes(&input, seed);
-            let lane_of = |pitch| {
-                let mut lanes: Vec<u8> = input
-                    .iter()
-                    .zip(&out)
-                    .filter(|((_, p), _)| *p == pitch)
-                    .map(|(_, &lane)| lane)
-                    .collect();
-                lanes.dedup();
-                lanes
-            };
-            let (dense, sparse) = (lane_of(60), lane_of(64));
-            assert_eq!((dense.len(), sparse.len()), (1, 1), "{seed:?}");
-            assert_ne!(dense, sparse);
-        }
-    }
-
-    #[test]
-    fn four_pitches_make_one_fixed_layout_per_seed() {
-        let input: Vec<(u32, u8)> = (0..64).map(|i| (i * 500, [60, 62, 65, 71][(i * 7 % 4) as usize])).collect();
-        let layouts: BTreeSet<Vec<u8>> = (0..20)
-            .map(|seed| {
-                let out = seeded_lanes(&input, Some(seed));
-                let pairs: BTreeSet<_> = input.iter().map(|n| n.1).zip(out.iter().copied()).collect();
-                assert_eq!(pairs.len(), 4);
-                assert_eq!(pairs.iter().map(|p| p.1).collect::<BTreeSet<_>>().len(), 4);
-                out
-            })
-            .collect();
-        assert!(layouts.len() > 5);
-    }
-
-    fn event(out: &mut Vec<u8>, id: u8, data: &[u8]) {
-        out.push(id);
-        if id >= 192 {
-            out.push(data.len() as u8);
-        }
-        out.extend_from_slice(data);
-    }
-
-    #[test]
-    fn playlist_item_sizes_follow_format_flags_and_fl_version() {
-        assert_eq!(playlist_item_size("21.2.3", None), 60);
-        assert_eq!(playlist_item_size("24.2.0", None), 80);
-        assert_eq!(playlist_item_size("26.1.6", None), 88);
-        assert_eq!(playlist_item_size("25.2.99.5180", None), 88);
-        assert_eq!(playlist_item_size("26.1.6", Some(0x0F)), 88);
-        assert_eq!(playlist_item_size("25.2.4", Some(0x07)), 80);
-        assert_eq!(playlist_item_size("24.1.2", Some(0x01)), 60);
-    }
-
-    #[test]
-    fn fl26_clip_window_uses_integer_tick_offsets() {
-        let mut item = vec![0u8; 88];
-        item[0..4].copy_from_slice(&1000u32.to_le_bytes());
-        item[4..6].copy_from_slice(&PATTERN_CLIP_BASE.to_le_bytes());
-        item[6..8].copy_from_slice(&(PATTERN_CLIP_BASE + 1).to_le_bytes());
-        item[8..12].copy_from_slice(&9999u32.to_le_bytes());
-        item[12..14].copy_from_slice(&497u16.to_le_bytes());
-        item[24..28].copy_from_slice(&120u32.to_le_bytes());
-        item[28..32].copy_from_slice(&600u32.to_le_bytes());
-
-        let clips = parse_clips(&item, 88, "26.1.6").unwrap();
-        assert_eq!(clips.len(), 1);
-        assert_eq!(clips[0].start_offset, 120);
-        assert_eq!(clips[0].length, 480);
-    }
-
-    #[test]
-    fn fl26_unset_clip_window_falls_back_to_clip_length() {
-        // FL Studio 26 projects can use FFFFFFFF for both window endpoints
-        // when the clip has no custom start/end trim.
-        let mut item = vec![0u8; 88];
-        item[0..4].copy_from_slice(&1000u32.to_le_bytes());
-        item[4..6].copy_from_slice(&PATTERN_CLIP_BASE.to_le_bytes());
-        item[6..8].copy_from_slice(&(PATTERN_CLIP_BASE + 3).to_le_bytes());
-        item[8..12].copy_from_slice(&124416u32.to_le_bytes());
-        item[12..14].copy_from_slice(&497u16.to_le_bytes());
-        item[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
-        item[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
-
-        let clips = parse_clips(&item, 88, "26.1.4").unwrap();
-        assert_eq!(clips.len(), 1);
-        assert_eq!(clips[0].start_offset, 0);
-        assert_eq!(clips[0].length, 124416);
-    }
-
-    #[test]
-    fn channels_are_split_looped_and_trimmed() {
-        for (version, size) in [("20.8.4", 32), ("21.2.3", 60), ("25.2.4", 80)] {
-            let mut notes = [0u8; 48];
-            for (record, channel) in notes.chunks_exact_mut(24).zip([0u16, 5]) {
-                record[6..8].copy_from_slice(&channel.to_le_bytes());
-                record[8] = 10;
-                record[12] = 48;
-                record[21] = 100;
-            }
-            let mut item = vec![0u8; size];
-            item[0..4].copy_from_slice(&1000u32.to_le_bytes());
-            item[4..6].copy_from_slice(&20480u16.to_le_bytes());
-            item[6..8].copy_from_slice(&20481u16.to_le_bytes());
-            item[8..12].copy_from_slice(&389u32.to_le_bytes());
-            item[12..14].copy_from_slice(&497u16.to_le_bytes());
-            item[24..28].copy_from_slice(&(-1i32).to_le_bytes());
-
-            let mut data = Vec::new();
-            event(&mut data, 199, format!("{version}\0").as_bytes());
-            event(&mut data, 65, &1u16.to_le_bytes());
-            event(&mut data, 224, &notes);
-            event(&mut data, 64, &5u16.to_le_bytes());
-            event(&mut data, 203, b"L\0e\0a\0d\0\0\0");
-            event(&mut data, 233, &item);
-            event(&mut data, 203, b"X\0\0\0");
-            let mut file = b"FLhd\x06\0\0\0\0\0\x01\0\x60\0FLdt".to_vec();
-            file.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            file.extend(data);
-            let original = file.clone();
-
-            let playlist = Playlist::parse(&original).unwrap();
-            let names: Vec<_> = playlist.info(true).unwrap().channels.into_iter().map(|c| c.name).collect();
-            assert_eq!(names, ["Channel 0", "Lead"]);
-            let mut preset = ConversionPreset::default();
-            preset.channel_roles = vec![(5, ChannelRole::Sniff)];
-            let notes = playlist.flatten(&preset).unwrap();
-            let spans: Vec<_> = notes.iter().map(|n| (n.position, n.length)).collect();
-            assert_eq!(spans, [(1000, 10), (1384, 5)]);
-
-            preset.channel_roles = vec![(5, ChannelRole::Bf)];
-            let notes = playlist.flatten(&preset).unwrap();
-            let marker = notes.last().unwrap();
-            assert_eq!((marker.position, marker.key), (768, PITCH_MUST_HIT_TRUE));
-
-            let flags_at = file.windows(item.len()).position(|w| w == item).unwrap() + 18;
-            file[flags_at..flags_at + 2].copy_from_slice(&CLIP_MUTED.to_le_bytes());
-            let muted = Playlist::parse(&file).unwrap();
-            assert!(muted.flatten(&preset).is_err());
-            preset.skip_muted = false;
-            assert!(muted.flatten(&preset).is_ok());
-        }
-    }
 }

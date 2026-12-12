@@ -20,7 +20,7 @@ use anyhow::Context;
 use clap::Parser;
 
 use crate::converter::{
-    convert_file, convert_json_to_fsc, inspect, inspect_playlist, ConversionMode, ChannelRole, ConversionPreset, OutputFormat,
+    convert_file, convert_json_to_fsc, convert_playlist_streaming, inspect, StreamOptions, inspect_playlist, ConversionMode, ChannelRole, ConversionPreset, OutputFormat,
     Progress,
 };
 
@@ -132,6 +132,21 @@ pub struct Cli {
     /// instead of chart JSON. Split options are ignored.
     #[arg(long, value_name = "VERSION", value_parser = clap::value_parser!(u8).range(3..=5))]
     pub bin: Option<u8>,
+
+    /// Experimental: convert playlist mode one section at a time instead of
+    /// expanding every clip into memory first. Playlist mode only.
+    #[arg(long)]
+    pub stream: bool,
+
+    /// With --stream: clips of the same pattern that overlap play once, as in
+    /// FL Studio; the overlapped part of the later clip is dropped.
+    #[arg(long)]
+    pub trim_overlaps: bool,
+
+    /// With --stream: drop notes that are exact duplicates of another note at
+    /// the same time on the same lane.
+    #[arg(long)]
+    pub dedupe_stacked: bool,
 
     /// Split output into multiple files when note count exceeds this threshold.
     /// Omit to write everything to a single file.
@@ -339,19 +354,35 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
     let extra: Vec<PathBuf> = extra.to_vec();
 
     let mut last_stage = String::new();
-    let stats = convert_file(
-        primary,
-        &extra,
-        cli.output(),
-        &preset,
-        &mode,
-        cli.split,
-        |p| {
+    let stats = if cli.stream {
+        anyhow::ensure!(
+            mode == ConversionMode::Playlist,
+            "--stream only applies to playlist mode"
+        );
+        let options = StreamOptions {
+            trim_overlaps: cli.trim_overlaps,
+            dedupe_stacked: cli.dedupe_stacked,
+        };
+        convert_playlist_streaming(primary, cli.output(), &preset, &options, cli.split, &mut |p| {
             if let Progress::Stage(s) = p {
                 last_stage = s.to_owned();
             }
-        },
-    )?;
+        })?
+    } else {
+        convert_file(
+            primary,
+            &extra,
+            cli.output(),
+            &preset,
+            &mode,
+            cli.split,
+            |p| {
+                if let Progress::Stage(s) = p {
+                    last_stage = s.to_owned();
+                }
+            },
+        )?
+    };
 
     let file_suffix = if stats.files > 1 {
         format!(" across {} files", stats.files)

@@ -158,6 +158,18 @@ impl<'a> EventReader<'a> {
 // Public entry points
 // ---------------------------------------------------------------------------
 
+/// FL stores the FLdt length as a u32, so projects over 4 GB wrap it modulo
+/// 2^32. When the bytes left after the header exceed the declared length by an
+/// exact multiple of 2^32, the stream really runs to the end of the file.
+pub(crate) fn stream_end(file_len: usize, start: usize, declared: usize) -> usize {
+    let available = file_len.saturating_sub(start) as u64;
+    let declared_u64 = declared as u64;
+    if available > declared_u64 && (available - declared_u64) % (1u64 << 32) == 0 {
+        return file_len;
+    }
+    file_len.min(start.saturating_add(declared))
+}
+
 /// Parses the FLhd header and returns the PPQ plus a reader positioned at
 /// the start of the FLdt event stream. Shared by `parse_flp` and `inspect`
 /// so the event-framing rules live in exactly one place.
@@ -178,11 +190,10 @@ pub(crate) fn open_flp(bytes: &[u8]) -> Result<(u16, EventReader<'_>)> {
         let id = take(bytes, &mut at, 4)?;
         let len = take_u32(bytes, &mut at)? as usize;
         if id == b"FLdt" {
-            break at.checked_add(len).context("FLdt length overflow")?;
+            break stream_end(bytes.len(), at, len);
         }
         take(bytes, &mut at, len)?;
-    }
-    .min(bytes.len());
+    };
     Ok((
         ppq,
         EventReader {

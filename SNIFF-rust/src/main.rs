@@ -35,6 +35,12 @@ struct PersistedState {
     direction: u8,
     preset: ConversionPreset,
     split_threshold: Option<u64>,
+    #[serde(default)]
+    stream_playlist: bool,
+    #[serde(default)]
+    trim_overlaps: bool,
+    #[serde(default)]
+    dedupe_stacked: bool,
 }
 
 impl Default for PersistedState {
@@ -43,6 +49,9 @@ impl Default for PersistedState {
             direction: 0,
             preset: ConversionPreset::default(),
             split_threshold: None,
+            stream_playlist: false,
+            trim_overlaps: false,
+            dedupe_stacked: false,
         }
     }
 }
@@ -253,6 +262,9 @@ struct App {
     /// None means the scan hasn't run yet (UI shows the first-file count).
     merge_scan_total: Option<usize>,
     playlist: Option<converter::PlaylistInfo>,
+    stream_playlist: bool,
+    trim_overlaps: bool,
+    dedupe_stacked: bool,
 }
 
 impl Default for App {
@@ -280,6 +292,9 @@ impl Default for App {
             split_threshold: saved.split_threshold,
             merge_scan_total: None,
             playlist: None,
+            stream_playlist: saved.stream_playlist,
+            trim_overlaps: saved.trim_overlaps,
+            dedupe_stacked: saved.dedupe_stacked,
         }
     }
 }
@@ -561,6 +576,11 @@ impl App {
         let mode = self.inputs.mode();
         let preset = self.preset.clone();
         let split_threshold = self.split_threshold;
+        let streaming = self.stream_playlist && mode == ConversionMode::Playlist;
+        let options = converter::StreamOptions {
+            trim_overlaps: self.trim_overlaps,
+            dedupe_stacked: self.dedupe_stacked,
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         self.progress_rx = Some(rx);
         self.converting = true;
@@ -571,17 +591,21 @@ impl App {
 
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
-            let result = convert_file(
-                &primary,
-                &extra,
-                &output,
-                &preset,
-                &mode,
-                split_threshold,
-                |update| {
-                    let _ = progress_tx.send(ProgressUpdate::Progress(update));
-                },
-            );
+            let mut send = |update| {
+                let _ = progress_tx.send(ProgressUpdate::Progress(update));
+            };
+            let result = if streaming {
+                converter::convert_playlist_streaming(
+                    &primary,
+                    &output,
+                    &preset,
+                    &options,
+                    split_threshold,
+                    &mut send,
+                )
+            } else {
+                convert_file(&primary, &extra, &output, &preset, &mode, split_threshold, send)
+            };
             let _ = tx.send(ProgressUpdate::Finished(
                 result.map_err(|e| format!("{e:#}")),
             ));
@@ -600,6 +624,9 @@ impl App {
             },
             preset: self.preset.clone(),
             split_threshold: self.split_threshold,
+            stream_playlist: self.stream_playlist,
+            trim_overlaps: self.trim_overlaps,
+            dedupe_stacked: self.dedupe_stacked,
         });
     }
 
@@ -793,6 +820,21 @@ impl eframe::App for App {
                                 if ui.button("Reroll").clicked() {
                                     self.preset.lane_seed = converter::random_seed();
                                 }
+                            }
+                        });
+                    }
+                    if matches!(self.inputs, PipelineInputs::Playlist(_)) {
+                        ui.checkbox(&mut self.stream_playlist, "Stream playlist (low memory, for huge or heavily repeated clips)");
+                        ui.add_enabled_ui(self.stream_playlist, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.trim_overlaps, "Overlapping clips of one pattern play once");
+                                ui.checkbox(&mut self.dedupe_stacked, "Drop exact duplicate notes");
+                            });
+                            if self.preset.pretty_json {
+                                ui.label("Pretty Print JSON is ignored while streaming.");
+                            }
+                            if self.split_threshold.is_some() || self.preset.split_metadata {
+                                ui.label("Split output applies to JSON only; Chart.bin ignores it.");
                             }
                         });
                     }
