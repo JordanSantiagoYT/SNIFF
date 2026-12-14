@@ -21,10 +21,12 @@ mod types;
 
 // Re-export everything main.rs references directly.
 pub use fsc_export::convert_json_to_fsc;
-pub use inspect::{inspect, scan_merge_inputs};
+pub use inspect::{inspect, inspect_reporting, scan_merge_inputs_reporting};
 pub use pipeline::convert_file;
-pub use playlist::{convert_playlist_streaming, inspect_playlist, StreamOptions, random_seed};
+pub use playlist::{
+    convert_playlist_streaming, inspect_playlist, inspect_playlist_reporting, random_seed, StreamOptions,
+};
 pub use types::{
-    ConversionMode, ConversionPreset, OutputFormat, PatternInfo, PlaylistInfo, Progress, Side, Stats,
-    ChannelRole,
+    ChannelRole, ConversionMode, ConversionPreset, FlpInfo, OutputFormat, PatternInfo, PlaylistInfo,
+    Progress, Side, Stats,
 };

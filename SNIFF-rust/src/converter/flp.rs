@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use anyhow::{bail, Context, Result};
 
-use super::types::{FlpInfo, PatternInfo, Progress, PROGRESS_BATCH};
+use super::types::{FlpInfo, PatternInfo, Progress, PROGRESS_BATCH, READ_PROGRESS_BYTES};
 
 // ---------------------------------------------------------------------------
 // FLP event-id constants
@@ -86,6 +86,45 @@ pub(crate) struct Project {
     /// note counts and names. Collected in the same pass as note extraction
     /// so callers do not need a separate `inspect()` call.
     pub patterns: Vec<PatternInfo>,
+}
+
+pub(crate) struct ReadMeter {
+    start: usize,
+    total: u64,
+    next: usize,
+}
+
+impl ReadMeter {
+    pub(crate) fn begin(events: &EventReader<'_>, progress: &mut dyn FnMut(Progress)) -> Self {
+        let total = (events.end - events.at) as u64;
+        progress(Progress::Bytes { done: 0, total });
+        Self {
+            start: events.at,
+            total,
+            next: events.at + READ_PROGRESS_BYTES,
+        }
+    }
+
+    pub(crate) fn tick(&mut self, at: usize, progress: &mut dyn FnMut(Progress)) {
+        if at >= self.next {
+            self.next = at + READ_PROGRESS_BYTES;
+            progress(Progress::Bytes {
+                done: (at - self.start) as u64,
+                total: self.total,
+            });
+        }
+    }
+
+    pub(crate) fn resume(&mut self, at: usize) {
+        self.next = at;
+    }
+
+    pub(crate) fn finish(&self, progress: &mut dyn FnMut(Progress)) {
+        progress(Progress::Bytes {
+            done: self.total,
+            total: self.total,
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -241,7 +280,9 @@ pub(crate) fn parse_flp(
     let mut current_pattern: Option<u16> = None;
     let mut pattern_found = false;
 
+    let mut meter = ReadMeter::begin(&events, progress);
     while let Some(event) = events.next()? {
+        meter.tick(events.at, progress);
         match event {
             FlEvent::Word(EVENT_NEW_PATTERN, value) => {
                 current_pattern = Some(value);
@@ -275,7 +316,10 @@ pub(crate) fn parse_flp(
                         *bpm_change_counts.entry(id).or_insert(0) += bpm_markers;
                     }
                     if selected_pattern == Some(id) {
+                        progress(Progress::Stage("Parsing notes"));
                         parse_notes(payload, &mut project.notes, progress)?;
+                        progress(Progress::Stage("Reading FLP"));
+                        meter.resume(events.at);
                     }
                 }
             }
@@ -283,6 +327,7 @@ pub(crate) fn parse_flp(
         }
     }
 
+    meter.finish(progress);
     project.patterns = order
         .into_iter()
         .map(|id| PatternInfo {
@@ -403,7 +448,10 @@ pub(crate) fn take_varint(data: &[u8], at: &mut usize) -> Result<usize> {
 /// Scans an FLP file's event stream and returns pattern metadata and BPM.
 /// Does not extract note data beyond counting — much cheaper than parse_flp
 /// when only metadata is needed.
-pub fn inspect_bytes(bytes: &[u8]) -> Result<FlpInfo> {
+pub fn inspect_bytes_reporting(
+    bytes: &[u8],
+    progress: &mut dyn FnMut(Progress),
+) -> Result<FlpInfo> {
     let (_ppq, mut events) = open_flp(bytes)?;
 
     let mut order: Vec<u16> = Vec::new();
@@ -413,7 +461,9 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<FlpInfo> {
     let mut counts: HashMap<u16, usize> = HashMap::new();
     let mut bpm_change_counts: HashMap<u16, usize> = HashMap::new();
 
+    let mut meter = ReadMeter::begin(&events, progress);
     while let Some(event) = events.next()? {
+        meter.tick(events.at, progress);
         match event {
             FlEvent::Word(EVENT_NEW_PATTERN, value) => {
                 if !order.contains(&value) {
@@ -449,6 +499,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<FlpInfo> {
         }
     }
 
+    meter.finish(progress);
     let patterns = order
         .into_iter()
         .map(|id| PatternInfo {
@@ -493,6 +544,7 @@ pub fn is_fsc(bytes: &[u8]) -> bool {
 /// pattern's notes and no tempo event. PPQ is read from the header; BPM must
 /// come from the caller (i.e. `base_bpm_override` in the preset).
 pub(crate) fn parse_fsc(bytes: &[u8], progress: &mut dyn FnMut(Progress)) -> Result<Project> {
+    progress(Progress::Stage("Parsing notes"));
     let (ppq, mut events) = open_flp(bytes)?;
     let raw_payload = &bytes[events.at..events.end];
 

@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::{pick_lane, pitch_homes, shuffled_homes, taken, Owner, Playlist, CLIP_MUTED};
 use crate::converter::{
-    chart_bin::ChartBinStream,
+    chart_bin::{weighted_section_keys, ChartBinStream},
     chart::{
         build_note_json, build_pitch_lookup, resolve_must_hit_sections, resolve_section_timing,
         round_num, ChartNote, Section, SectionJson, SongMetadata, BPM_SPEED_PRECISION,
@@ -78,6 +78,60 @@ fn collapse(mut notes: Vec<FlNote>) -> Vec<Weighted> {
         }
     }
     collapsed
+}
+
+const BIN_BATCH_NOTES: usize = 1 << 18;
+const BIN_BATCH_SECTIONS: usize = 1024;
+
+fn chart_pairs(
+    weighted: &[Weighted],
+    section: &Section,
+    lookup: &[Option<(u8, bool)>; 256],
+    alt_marker_pitch: u8,
+    dedupe_stacked: bool,
+    sorted: bool,
+) -> Vec<(ChartNote, u32)> {
+    let mut pairs: Vec<(ChartNote, u32)> = Vec::with_capacity(weighted.len());
+    for entry in weighted {
+        let note = &entry.note;
+        if is_marker(note.key, alt_marker_pitch) {
+            continue;
+        }
+        let Some((direction, player)) = lookup[note.key as usize] else {
+            continue;
+        };
+        pairs.push((
+            ChartNote {
+                position: note.position,
+                length: note.length,
+                direction,
+                player,
+                portamento: note.portamento,
+                force_sustain: note.velocity < 64,
+            },
+            entry.count,
+        ));
+    }
+    let must_hit = section.must_hit_section;
+    let data_of = |n: &ChartNote| n.direction + if n.player != must_hit { 4 } else { 0 };
+    if dedupe_stacked {
+        let identity = |entry: &(ChartNote, u32)| {
+            let n = &entry.0;
+            (n.position, data_of(n), n.length, n.portamento, n.force_sustain)
+        };
+        pairs.par_sort_unstable_by_key(identity);
+        pairs.dedup_by_key(|entry| identity(entry));
+        for entry in &mut pairs {
+            entry.1 = 1;
+        }
+    } else if sorted {
+        pairs.par_sort_unstable_by(|a, b| {
+            a.0.position
+                .cmp(&b.0.position)
+                .then(data_of(&a.0).cmp(&data_of(&b.0)))
+        });
+    }
+    pairs
 }
 
 const SLICE_NOTES: usize = 32_768;
@@ -655,11 +709,46 @@ struct ChannelWindows {
     bpm_markers: Vec<FlNote>,
 }
 
-pub(super) fn inspect_playlist_lazy(path: &Path, skip_muted: bool) -> Result<PlaylistInfo> {
+pub(super) fn inspect_playlist_lazy(
+    path: &Path,
+    skip_muted: bool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PlaylistInfo> {
+    progress(Progress::Stage("Reading FLP"));
     let file = fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
     let bytes = unsafe { Mmap::map(&file) }
         .with_context(|| format!("mapping {}", path.display()))?;
-    let playlist = Playlist::parse(&bytes)?;
+    let playlist = Playlist::parse_reporting(&bytes, progress)?;
+    progress(Progress::Stage("Counting channel notes"));
+    playlist_info(&playlist, skip_muted, progress)
+}
+
+fn payload_bytes(playlist: &Playlist<'_>, pattern: u16) -> u64 {
+    playlist.patterns.get(&pattern).map_or(0, |pattern| {
+        pattern.payloads.iter().map(|p| p.len() as u64).sum()
+    })
+}
+
+pub(super) fn playlist_info(
+    playlist: &Playlist<'_>,
+    skip_muted: bool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PlaylistInfo> {
+    let is_skipped = |clip: &super::Clip| {
+        skip_muted && (clip.flags & CLIP_MUTED != 0 || playlist.muted_tracks.contains(&clip.track))
+    };
+    let wanted: BTreeSet<u16> = playlist
+        .clips
+        .iter()
+        .filter(|clip| !is_skipped(clip))
+        .map(|clip| clip.pattern)
+        .collect();
+    let total_bytes: u64 = wanted.iter().map(|&id| payload_bytes(playlist, id)).sum();
+    let mut counted_bytes = 0u64;
+    progress(Progress::Bytes {
+        done: 0,
+        total: total_bytes,
+    });
 
     let mut patterns: HashMap<u16, (u64, BTreeMap<u16, ChannelWindows>)> = HashMap::new();
     let mut totals: BTreeMap<u16, (usize, usize)> = BTreeMap::new();
@@ -684,6 +773,11 @@ pub(super) fn inspect_playlist_lazy(path: &Path, skip_muted: bool) -> Result<Pla
                 })
                 .collect();
             patterns.insert(clip.pattern, (source.period, channels));
+            counted_bytes += payload_bytes(playlist, clip.pattern);
+            progress(Progress::Bytes {
+                done: counted_bytes,
+                total: total_bytes,
+            });
         }
         let (period, channels) = &patterns[&clip.pattern];
         let window_start = u64::from(clip.start_offset);
@@ -727,6 +821,34 @@ pub(super) fn inspect_playlist_lazy(path: &Path, skip_muted: bool) -> Result<Pla
     })
 }
 
+fn flush_bin_batch(
+    builder: &mut ChartBinStream,
+    pending: &mut Vec<(usize, Vec<Weighted>)>,
+    sections: &[Section],
+    lookup: &[Option<(u8, bool)>; 256],
+    alt_marker_pitch: u8,
+    dedupe_stacked: bool,
+    total_written: &mut u64,
+) -> Result<()> {
+    let keeps_sustains = builder.keeps_sustains();
+    let results: Vec<Result<(u64, Vec<(u128, u64)>)>> = pending
+        .par_iter()
+        .map(|(index, weighted)| {
+            let section = &sections[*index];
+            let pairs = chart_pairs(weighted, section, lookup, alt_marker_pitch, dedupe_stacked, false);
+            let count = pairs.iter().map(|entry| u64::from(entry.1)).sum();
+            Ok((count, weighted_section_keys(section, &pairs, keeps_sustains)?))
+        })
+        .collect();
+    pending.clear();
+    for result in results {
+        let (count, keys) = result?;
+        builder.absorb(keys);
+        *total_written += count;
+    }
+    Ok(())
+}
+
 pub fn convert_playlist_streaming(
     input: &Path,
     output: &Path,
@@ -744,9 +866,7 @@ pub fn convert_playlist_streaming(
     let file = fs::File::open(input).with_context(|| format!("opening {}", input.display()))?;
     let bytes = unsafe { Mmap::map(&file) }
         .with_context(|| format!("mapping {}", input.display()))?;
-
-    progress(Progress::Stage("Indexing playlist"));
-    let playlist = Playlist::parse(&bytes)?;
+    let playlist = Playlist::parse_reporting(&bytes, progress)?;
     let flp_bpm = playlist
         .bpm
         .or(preset.base_bpm_override)
@@ -763,6 +883,24 @@ pub fn convert_playlist_streaming(
             .map_or(ChannelRole::Skip, |(_, role)| *role)
     };
 
+    let is_skipped = |clip: &super::Clip| {
+        preset.skip_muted
+            && (clip.flags & CLIP_MUTED != 0 || playlist.muted_tracks.contains(&clip.track))
+    };
+    let wanted: BTreeSet<u16> = playlist
+        .clips
+        .iter()
+        .filter(|clip| !is_skipped(clip))
+        .map(|clip| clip.pattern)
+        .collect();
+    let prepare_total: u64 = wanted.iter().map(|&id| payload_bytes(&playlist, id)).sum();
+    let mut prepared_bytes = 0u64;
+    progress(Progress::Stage("Preparing patterns"));
+    progress(Progress::Bytes {
+        done: 0,
+        total: prepare_total,
+    });
+
     let mut patterns: HashMap<u16, PreparedPattern> = HashMap::new();
     let mut clips = Vec::new();
     let mut has_sniff = false;
@@ -775,6 +913,11 @@ pub fn convert_playlist_streaming(
             let prepared =
                 PreparedPattern::build(&playlist, clip.pattern, &role_of, preset.alt_marker_pitch)?;
             patterns.insert(clip.pattern, prepared);
+            prepared_bytes += payload_bytes(&playlist, clip.pattern);
+            progress(Progress::Bytes {
+                done: prepared_bytes,
+                total: prepare_total,
+            });
         }
         let pattern = &patterns[&clip.pattern];
         has_sniff |= !pattern.notes[SNIFF].is_empty();
@@ -944,6 +1087,9 @@ pub fn convert_playlist_streaming(
     let mut opp_notes: Vec<Weighted> = Vec::new();
     let mut bf_state = LaneState::new();
     let mut opp_state = LaneState::new();
+    let mut combined: Vec<Weighted> = Vec::new();
+    let mut pending: Vec<(usize, Vec<Weighted>)> = Vec::new();
+    let mut pending_notes = 0usize;
 
     let mut open: Option<OpenFile> = None;
     let mut file_index = 0usize;
@@ -971,52 +1117,34 @@ pub fn convert_playlist_streaming(
         opp_state.assign(&mut opp_notes, opp_lanes, &homes, hold_ticks);
 
         let section = &sections[index];
-        let mut chart_notes: Vec<(ChartNote, u32)> =
-            Vec::with_capacity(sniff_notes.len() + bf_notes.len() + opp_notes.len());
-        for weighted in sniff_notes.iter().chain(&bf_notes).chain(&opp_notes) {
-            let note = &weighted.note;
-            if is_marker(note.key, preset.alt_marker_pitch) {
-                continue;
-            }
-            let Some((direction, player)) = pitch_lookup[note.key as usize] else {
-                continue;
-            };
-            chart_notes.push((
-                ChartNote {
-                    position: note.position,
-                    length: note.length,
-                    direction,
-                    player,
-                    portamento: note.portamento,
-                    force_sustain: note.velocity < 64,
-                },
-                weighted.count,
-            ));
-        }
-        let must_hit = section.must_hit_section;
-        let data_of = |n: &ChartNote| n.direction + if n.player != must_hit { 4 } else { 0 };
-        if options.dedupe_stacked {
-            let identity = |entry: &(ChartNote, u32)| {
-                let n = &entry.0;
-                (n.position, data_of(n), n.length, n.portamento, n.force_sustain)
-            };
-            chart_notes.par_sort_unstable_by_key(identity);
-            chart_notes.dedup_by_key(|entry| identity(entry));
-            for entry in &mut chart_notes {
-                entry.1 = 1;
-            }
-        } else if bin.is_none() {
-            chart_notes.par_sort_unstable_by(|a, b| {
-                a.0.position
-                    .cmp(&b.0.position)
-                    .then(data_of(&a.0).cmp(&data_of(&b.0)))
-            });
-        }
+        combined.clear();
+        combined.extend(sniff_notes.iter().chain(&bf_notes).chain(&opp_notes).copied());
 
-        let count: u64 = chart_notes.iter().map(|entry| u64::from(entry.1)).sum();
         if let Some(builder) = bin.as_mut() {
-            builder.push_section(section, &chart_notes)?;
+            pending_notes += combined.len();
+            pending.push((index, std::mem::take(&mut combined)));
+            if pending_notes >= BIN_BATCH_NOTES || pending.len() >= BIN_BATCH_SECTIONS {
+                flush_bin_batch(
+                    builder,
+                    &mut pending,
+                    &sections,
+                    &pitch_lookup,
+                    preset.alt_marker_pitch,
+                    options.dedupe_stacked,
+                    &mut total_written,
+                )?;
+                pending_notes = 0;
+            }
         } else {
+            let chart_notes = chart_pairs(
+                &combined,
+                section,
+                &pitch_lookup,
+                preset.alt_marker_pitch,
+                options.dedupe_stacked,
+                true,
+            );
+            let count: u64 = chart_notes.iter().map(|entry| u64::from(entry.1)).sum();
             if let Some(threshold) = split_threshold {
                 let current = open.as_ref().map_or(0, |f| f.notes);
                 if current > 0 && current + count > threshold {
@@ -1050,8 +1178,8 @@ pub fn convert_playlist_streaming(
                 }
             }
             write_section(target, section, &expanded, preset.trim_sustains, precision)?;
+            total_written += count;
         }
-        total_written += count;
 
         if total_raw_notes > 0 && total_written as usize - reported >= PROGRESS_BATCH {
             reported = total_written as usize;
@@ -1060,6 +1188,17 @@ pub fn convert_playlist_streaming(
                 total: total_raw_notes,
             });
         }
+    }
+    if let Some(builder) = bin.as_mut() {
+        flush_bin_batch(
+            builder,
+            &mut pending,
+            &sections,
+            &pitch_lookup,
+            preset.alt_marker_pitch,
+            options.dedupe_stacked,
+            &mut total_written,
+        )?;
     }
     if let Some(finished) = open.take() {
         close_file(finished, preset)?;

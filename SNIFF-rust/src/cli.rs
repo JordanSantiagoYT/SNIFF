@@ -13,6 +13,7 @@
 // the FLP's pattern names. If no match is found, an error is printed and
 // the process exits.
 
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -148,10 +149,86 @@ pub struct Cli {
     #[arg(long)]
     pub dedupe_stacked: bool,
 
+    /// Do not print progress to stderr.
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
+
     /// Split output into multiple files when note count exceeds this threshold.
     /// Omit to write everything to a single file.
     #[arg(long, value_name = "NOTES")]
     pub split: Option<u64>,
+}
+
+struct ProgressPrinter {
+    enabled: bool,
+    interactive: bool,
+    line_open: bool,
+    last_percent: Option<u32>,
+}
+
+impl ProgressPrinter {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            interactive: std::io::stderr().is_terminal(),
+            line_open: false,
+            last_percent: None,
+        }
+    }
+
+    fn update(&mut self, progress: Progress) {
+        if !self.enabled {
+            return;
+        }
+        match progress {
+            Progress::Stage(name) => {
+                self.end_line();
+                self.last_percent = None;
+                eprintln!("{name}...");
+            }
+            Progress::Notes { done, total } => {
+                let counts = format!(
+                    "{} / {} notes",
+                    crate::format_count(done),
+                    crate::format_count(total)
+                );
+                self.bar(done as f64, total as f64, counts);
+            }
+            Progress::Bytes { done, total } => {
+                let counts = format!(
+                    "{} / {}",
+                    crate::format_bytes(done as usize),
+                    crate::format_bytes(total as usize)
+                );
+                self.bar(done as f64, total as f64, counts);
+            }
+        }
+    }
+
+    fn bar(&mut self, done: f64, total: f64, counts: String) {
+        if total <= 0.0 {
+            return;
+        }
+        let percent = ((done / total) * 100.0).clamp(0.0, 100.0) as u32;
+        if self.last_percent == Some(percent) {
+            return;
+        }
+        self.last_percent = Some(percent);
+        if self.interactive {
+            eprint!("\r  {percent:>3}%  {counts}\x1b[K");
+            let _ = std::io::stderr().flush();
+            self.line_open = true;
+        } else if percent % 10 == 0 {
+            eprintln!("  {percent:>3}%  {counts}");
+        }
+    }
+
+    fn end_line(&mut self) {
+        if self.line_open {
+            eprintln!();
+            self.line_open = false;
+        }
+    }
 }
 
 impl Cli {
@@ -240,12 +317,9 @@ fn run_to_score(cli: &Cli, input: &PathBuf) -> anyhow::Result<()> {
         anyhow::bail!("JSON -> FSC conversion only accepts a single input file");
     }
 
-    let mut last_stage = String::new();
-    let stats = convert_json_to_fsc(input, cli.output(), &mut |p| {
-        if let Progress::Stage(s) = p {
-            last_stage = s.to_owned();
-        }
-    })?;
+    let mut printer = ProgressPrinter::new(!cli.quiet);
+    let stats = convert_json_to_fsc(input, cli.output(), &mut |p| printer.update(p))?;
+    printer.end_line();
 
     println!(
         "Wrote {} notes in {} sections to {} in {:.1} ms",
@@ -353,7 +427,7 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
     let (primary, extra) = cli.inputs.split_first().expect("at least one input");
     let extra: Vec<PathBuf> = extra.to_vec();
 
-    let mut last_stage = String::new();
+    let mut printer = ProgressPrinter::new(!cli.quiet);
     let stats = if cli.stream {
         anyhow::ensure!(
             mode == ConversionMode::Playlist,
@@ -364,9 +438,7 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
             dedupe_stacked: cli.dedupe_stacked,
         };
         convert_playlist_streaming(primary, cli.output(), &preset, &options, cli.split, &mut |p| {
-            if let Progress::Stage(s) = p {
-                last_stage = s.to_owned();
-            }
+            printer.update(p)
         })?
     } else {
         convert_file(
@@ -376,13 +448,10 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
             &preset,
             &mode,
             cli.split,
-            |p| {
-                if let Progress::Stage(s) = p {
-                    last_stage = s.to_owned();
-                }
-            },
+            |p| printer.update(p),
         )?
     };
+    printer.end_line();
 
     let file_suffix = if stats.files > 1 {
         format!(" across {} files", stats.files)

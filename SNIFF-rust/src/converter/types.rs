@@ -262,6 +262,7 @@ impl Default for ConversionPreset {
 pub enum Progress {
     Stage(&'static str),
     Notes { done: usize, total: usize },
+    Bytes { done: u64, total: u64 },
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +273,9 @@ pub enum Progress {
 /// message per note would flood the channel on multi-million-note charts;
 /// this still gives a smooth bar without the overhead.
 pub(crate) const PROGRESS_BATCH: usize = 65_536;
+
+/// Minimum number of file bytes between reading-progress updates.
+pub(crate) const READ_PROGRESS_BYTES: usize = 8 << 20;
 
 // ---------------------------------------------------------------------------
 // Conversion result

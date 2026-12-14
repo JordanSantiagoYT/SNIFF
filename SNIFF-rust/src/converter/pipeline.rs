@@ -88,7 +88,7 @@ pub fn convert_file(
         ConversionMode::Single => {
             progress(Progress::Stage("Reading FLP"));
             let bytes = mmap_file(primary_input)?;
-            progress(Progress::Stage("Parsing notes"));
+            progress(Progress::Stage("Reading FLP"));
             let project = if is_fsc(&bytes) {
                 parse_fsc(&bytes, &mut progress)?
             } else {
@@ -125,8 +125,8 @@ pub fn convert_file(
         ConversionMode::Playlist => {
             progress(Progress::Stage("Reading FLP"));
             let bytes = mmap_file(primary_input)?;
+            let playlist = Playlist::parse_reporting(&bytes, &mut progress)?;
             progress(Progress::Stage("Flattening playlist"));
-            let playlist = Playlist::parse(&bytes)?;
             let notes = playlist.flatten(preset)?;
             let flp_bpm = playlist
                 .bpm
@@ -176,7 +176,7 @@ pub fn convert_file(
             for (i, path) in all_inputs.iter().enumerate() {
                 progress(Progress::Stage("Reading FLP"));
                 let bytes = mmap_file(path)?;
-                progress(Progress::Stage("Parsing notes"));
+                progress(Progress::Stage("Reading FLP"));
 
                 if i == 0 {
                     // FSC has a single implicit pattern; FLP uses pattern_id.
@@ -299,7 +299,7 @@ pub fn convert_file(
                 let Some(pattern_id) = pattern_id_opt else {
                     continue;
                 };
-                progress(Progress::Stage("Parsing notes"));
+                progress(Progress::Stage("Reading FLP"));
                 let project = parse_flp(&bytes, Some(*pattern_id), &mut progress)?;
                 if first_ppq == 0 {
                     first_ppq = project.ppq;
@@ -352,7 +352,7 @@ pub fn convert_file(
             for path in &all_inputs {
                 progress(Progress::Stage("Reading FLP"));
                 let bytes = mmap_file(path)?;
-                progress(Progress::Stage("Parsing notes"));
+                progress(Progress::Stage("Reading FLP"));
                 let project = if is_fsc(&bytes) {
                     parse_fsc(&bytes, &mut progress)?
                 } else {

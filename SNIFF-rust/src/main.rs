@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use converter::{convert_file, convert_json_to_fsc, ConversionMode, ConversionPreset, ChannelRole};
 use eframe::egui;
+use num_format::{Locale, ToFormattedString};
 use serde::{Deserialize, Serialize};
 
 const CREDITS: &[(&str, &str)] = &[
@@ -91,6 +92,42 @@ fn save_config(state: &PersistedState) {
     if let Ok(json) = serde_json::to_vec_pretty(state) {
         let _ = std::fs::write(path, json);
     }
+}
+
+pub(crate) fn format_count(value: usize) -> String {
+    value.to_formatted_string(&Locale::en)
+}
+
+pub(crate) fn format_bytes(bytes: usize) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn show_progress(ui: &mut egui::Ui, done: usize, total: usize, bytes: bool, unit: &str) {
+    if total == 0 {
+        ui.add(egui::ProgressBar::new(0.0).animate(true));
+        return;
+    }
+    let fraction = (done as f64 / total as f64).clamp(0.0, 1.0);
+    let counts = if bytes {
+        format!("{} / {}", format_bytes(done), format_bytes(total))
+    } else {
+        format!("{} / {} {unit}", format_count(done), format_count(total))
+    };
+    ui.add(
+        egui::ProgressBar::new(fraction as f32)
+            .text(format!("{:.1}%  -  {counts}", fraction * 100.0)),
+    );
 }
 
 const NOTE_NAMES: [&str; 12] = [
@@ -254,6 +291,14 @@ struct App {
     progress_stage: String,
     progress_done: usize,
     progress_total: usize,
+    progress_bytes: bool,
+    loading: bool,
+    load_stage: String,
+    load_detail: String,
+    load_done: usize,
+    load_total: usize,
+    load_bytes: bool,
+    load_rx: Option<std::sync::mpsc::Receiver<LoadUpdate>>,
     progress_rx: Option<std::sync::mpsc::Receiver<ProgressUpdate>>,
     /// None = no splitting. Some(n) = start a new output file when
     /// adding the next section would push the running note count over n.
@@ -288,6 +333,14 @@ impl Default for App {
             progress_stage: String::new(),
             progress_done: 0,
             progress_total: 0,
+            progress_bytes: false,
+            loading: false,
+            load_stage: String::new(),
+            load_detail: String::new(),
+            load_done: 0,
+            load_total: 0,
+            load_bytes: false,
+            load_rx: None,
             progress_rx: None,
             split_threshold: saved.split_threshold,
             merge_scan_total: None,
@@ -302,6 +355,32 @@ impl Default for App {
 enum ProgressUpdate {
     Progress(converter::Progress),
     Finished(Result<converter::Stats, String>),
+}
+
+enum LoadJob {
+    File {
+        path: PathBuf,
+        inspect: bool,
+        playlist: Option<bool>,
+    },
+    Scan {
+        paths: Vec<PathBuf>,
+        pattern_id: u16,
+    },
+}
+
+enum LoadResult {
+    File {
+        inspect: Option<Result<converter::FlpInfo, String>>,
+        playlist: Option<Result<converter::PlaylistInfo, String>>,
+    },
+    Scan(Result<usize, String>),
+}
+
+enum LoadUpdate {
+    Progress(converter::Progress),
+    Detail(String),
+    Finished(LoadResult),
 }
 
 impl App {
@@ -343,43 +422,183 @@ impl App {
     fn refresh_playlist(&mut self) {
         self.playlist = None;
         let PipelineInputs::Playlist(Some(path)) = &self.inputs else { return };
-        match converter::inspect_playlist(path, self.preset.skip_muted) {
-            Ok(playlist) => {
-                self.detected_bpm = playlist.bpm;
-                self.playlist = Some(playlist);
+        let path = path.clone();
+        self.start_load(LoadJob::File {
+            path,
+            inspect: false,
+            playlist: Some(self.preset.skip_muted),
+        });
+    }
+
+    /// Inspects the first input in the background and populates patterns/BPM
+    /// (and the channel list in Playlist mode). Called after any file pick. In
+    /// Merge/Batch mode only the first file is inspected here; the full scan for
+    /// bpm_change_count happens via the "Scan all inputs" button.
+    fn inspect_first(&mut self, path: &PathBuf, playlist: bool) {
+        if playlist {
+            self.playlist = None;
+        }
+        self.start_load(LoadJob::File {
+            path: path.clone(),
+            inspect: true,
+            playlist: playlist.then_some(self.preset.skip_muted),
+        });
+    }
+
+    fn start_load(&mut self, job: LoadJob) {
+        if self.loading {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.load_rx = Some(rx);
+        self.loading = true;
+        self.load_stage = "Starting...".into();
+        self.load_detail.clear();
+        self.load_done = 0;
+        self.load_total = 0;
+        self.load_bytes = false;
+
+        std::thread::spawn(move || {
+            let result = match job {
+                LoadJob::File {
+                    path,
+                    inspect,
+                    playlist,
+                } => {
+                    let progress_tx = tx.clone();
+                    let mut send = |update| {
+                        let _ = progress_tx.send(LoadUpdate::Progress(update));
+                    };
+                    let inspected = inspect.then(|| {
+                        converter::inspect_reporting(&path, &mut send).map_err(|e| format!("{e:#}"))
+                    });
+                    let playlist = playlist.map(|skip_muted| {
+                        converter::inspect_playlist_reporting(&path, skip_muted, &mut send)
+                            .map_err(|e| format!("{e:#}"))
+                    });
+                    LoadResult::File {
+                        inspect: inspected,
+                        playlist,
+                    }
+                }
+                LoadJob::Scan { paths, pattern_id } => {
+                    let file_count = paths.len();
+                    let progress_tx = tx.clone();
+                    let result = converter::scan_merge_inputs_reporting(
+                        &paths,
+                        pattern_id,
+                        &mut |index, update| {
+                            if matches!(update, converter::Progress::Stage(_)) {
+                                let _ = progress_tx.send(LoadUpdate::Detail(format!(
+                                    "file {} of {file_count}",
+                                    index + 1
+                                )));
+                            }
+                            let _ = progress_tx.send(LoadUpdate::Progress(update));
+                        },
+                    )
+                    .map_err(|e| format!("{e:#}"));
+                    LoadResult::Scan(result)
+                }
+            };
+            let _ = tx.send(LoadUpdate::Finished(result));
+        });
+    }
+
+    fn apply_load(&mut self, result: LoadResult) {
+        match result {
+            LoadResult::File { inspect, playlist } => {
+                match inspect {
+                    Some(Ok(info)) => {
+                        if let Some(first) = info.patterns.first() {
+                            self.preset.pattern_id = first.id;
+                        }
+                        self.patterns = info.patterns;
+                        self.detected_bpm = info.bpm;
+                        self.status.clear();
+                        self.merge_scan_total = None;
+                        self.sync_bpm_changes();
+                    }
+                    Some(Err(error)) => {
+                        self.patterns.clear();
+                        self.detected_bpm = None;
+                        self.status = format!("Could not inspect FLP: {error}");
+                    }
+                    None => {}
+                }
+                match playlist {
+                    Some(Ok(playlist)) => {
+                        self.detected_bpm = playlist.bpm;
+                        self.playlist = Some(playlist);
+                        self.sync_bpm_changes();
+                    }
+                    Some(Err(error)) => self.status = format!("Could not read playlist: {error}"),
+                    None => {}
+                }
+            }
+            LoadResult::Scan(Ok(total)) => {
+                self.merge_scan_total = Some(total);
+                self.status = format!("Scan complete: {total} BPM change(s) across all inputs.");
                 self.sync_bpm_changes();
             }
-            Err(error) => self.status = format!("Could not read playlist: {error:#}"),
+            LoadResult::Scan(Err(error)) => self.status = format!("Scan failed: {error}"),
         }
     }
 
-    /// Inspect the first input and populate patterns/BPM. Called after any
-    /// file pick. In Merge/Batch mode, only the first file is inspected here;
-    /// the full scan for bpm_change_count happens via the "Scan all inputs" button.
-    fn inspect_first(&mut self, path: &PathBuf) {
-        match converter::inspect(path) {
-            Ok(info) => {
-                if let Some(first) = info.patterns.first() {
-                    self.preset.pattern_id = first.id;
+    /// Drains progress/completion messages from the background load thread.
+    /// Returns true while a load is still running.
+    fn poll_load(&mut self) -> bool {
+        let Some(rx) = self.load_rx.take() else {
+            return false;
+        };
+        let mut finished = false;
+        loop {
+            match rx.try_recv() {
+                Ok(LoadUpdate::Progress(converter::Progress::Stage(stage))) => {
+                    self.load_stage = stage.to_owned();
+                    self.load_done = 0;
+                    self.load_total = 0;
+                    self.load_bytes = false;
                 }
-                self.patterns = info.patterns;
-                self.detected_bpm = info.bpm;
-                self.status.clear();
-                self.merge_scan_total = None;
-                self.sync_bpm_changes();
-            }
-            Err(error) => {
-                self.patterns.clear();
-                self.detected_bpm = None;
-                self.status = format!("Could not inspect FLP: {error:#}");
+                Ok(LoadUpdate::Progress(converter::Progress::Notes { done, total })) => {
+                    self.load_done = done;
+                    self.load_total = total;
+                    self.load_bytes = false;
+                }
+                Ok(LoadUpdate::Progress(converter::Progress::Bytes { done, total })) => {
+                    self.load_done = done as usize;
+                    self.load_total = total as usize;
+                    self.load_bytes = true;
+                }
+                Ok(LoadUpdate::Detail(text)) => self.load_detail = text,
+                Ok(LoadUpdate::Finished(result)) => {
+                    self.loading = false;
+                    self.apply_load(result);
+                    finished = true;
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.loading = false;
+                    self.status = "Loading the file stopped unexpectedly.".into();
+                    finished = true;
+                    break;
+                }
             }
         }
+        if !finished {
+            self.load_rx = Some(rx);
+        }
+        self.loading
     }
 
     /// Opens a file picker and adds the result to the inputs.
     /// Single/SplitDifficulties: single-file picker, replaces current selection.
     /// Merge/Batch: multi-file picker, appends all chosen files to the list.
     fn pick_input(&mut self) {
+        if self.loading {
+            return;
+        }
         let mode = self.inputs.mode();
         let was_empty = match &self.inputs {
             PipelineInputs::Merge(v) | PipelineInputs::Batch(v) => v.is_empty(),
@@ -397,13 +616,13 @@ impl App {
                     return;
                 };
                 self.output = Some(path.with_extension(self.preset.output_format.extension()));
-                self.inspect_first(&path.clone());
                 self.inputs = match mode {
-                    ConversionMode::Single => PipelineInputs::Single(Some(path)),
-                    ConversionMode::Playlist => PipelineInputs::Playlist(Some(path)),
-                    _ => PipelineInputs::SplitDifficulties(Some(path)),
+                    ConversionMode::Single => PipelineInputs::Single(Some(path.clone())),
+                    ConversionMode::Playlist => PipelineInputs::Playlist(Some(path.clone())),
+                    _ => PipelineInputs::SplitDifficulties(Some(path.clone())),
                 };
-                self.reload_playlist();
+                self.preset.channel_roles.clear();
+                self.inspect_first(&path, mode == ConversionMode::Playlist);
             }
             ConversionMode::Merge | ConversionMode::Batch => {
                 let Some(paths) = rfd::FileDialog::new()
@@ -414,7 +633,7 @@ impl App {
                 };
                 if was_empty {
                     if let Some(first) = paths.first() {
-                        self.inspect_first(&first.clone());
+                        self.inspect_first(&first.clone(), false);
                         self.output = if mode == ConversionMode::Batch {
                             first.parent().map(|p| p.to_path_buf())
                         } else {
@@ -433,6 +652,9 @@ impl App {
     /// Removes the file at `index` from a Merge/Batch list. If the first file
     /// is removed, re-inspects the new first file to keep patterns/BPM current.
     fn remove_input(&mut self, index: usize) {
+        if self.loading {
+            return;
+        }
         match &mut self.inputs {
             PipelineInputs::Merge(v) | PipelineInputs::Batch(v) => {
                 if index >= v.len() {
@@ -442,7 +664,7 @@ impl App {
                 self.merge_scan_total = None;
                 if index == 0 {
                     if let Some(new_first) = v.first().cloned() {
-                        self.inspect_first(&new_first);
+                        self.inspect_first(&new_first, false);
                         self.output = if matches!(self.inputs, PipelineInputs::Batch(_)) {
                             new_first.parent().map(|p| p.to_path_buf())
                         } else {
@@ -461,6 +683,9 @@ impl App {
 
     /// Switch to a new pipeline mode, preserving the first input if possible.
     fn switch_mode(&mut self, new_mode: ConversionMode) {
+        if self.loading {
+            return;
+        }
         let first = self.inputs.primary().cloned();
         self.merge_scan_total = None;
         self.inputs = match new_mode {
@@ -485,16 +710,7 @@ impl App {
             _ => return,
         };
         let pattern_id = self.preset.pattern_id;
-        match converter::scan_merge_inputs(&paths, pattern_id) {
-            Ok(total) => {
-                self.merge_scan_total = Some(total);
-                self.status = format!("Scan complete: {total} BPM change(s) across all inputs.");
-                self.sync_bpm_changes();
-            }
-            Err(e) => {
-                self.status = format!("Scan failed: {e:#}");
-            }
-        }
+        self.start_load(LoadJob::Scan { paths, pattern_id });
     }
 
     fn load_preset(&mut self) {
@@ -644,10 +860,17 @@ impl App {
                     self.progress_stage = stage.to_owned();
                     self.progress_done = 0;
                     self.progress_total = 0;
+                    self.progress_bytes = false;
                 }
                 ProgressUpdate::Progress(converter::Progress::Notes { done, total }) => {
                     self.progress_done = done;
                     self.progress_total = total;
+                    self.progress_bytes = false;
+                }
+                ProgressUpdate::Progress(converter::Progress::Bytes { done, total }) => {
+                    self.progress_done = done as usize;
+                    self.progress_total = total as usize;
+                    self.progress_bytes = true;
                 }
                 ProgressUpdate::Finished(result) => {
                     self.converting = false;
@@ -691,7 +914,9 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if self.poll_conversion() {
+        let converting = self.poll_conversion();
+        let loading = self.poll_load();
+        if converting || loading {
             ctx.request_repaint();
         }
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -708,6 +933,18 @@ impl eframe::App for App {
                 }
             });
             ui.separator();
+
+            if self.loading {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(&self.load_stage);
+                    if !self.load_detail.is_empty() {
+                        ui.label(format!("({})", self.load_detail));
+                    }
+                });
+                show_progress(ui, self.load_done, self.load_total, self.load_bytes, "notes");
+                ui.separator();
+            }
 
             match self.direction {
                 Direction::ToChart => {
@@ -737,7 +974,7 @@ impl eframe::App for App {
                             }
                             ConversionMode::Merge => {
                                 ui.label("Multiple FLPs merged onto a single shared timeline. All inputs must share the same BPM layout and pattern structure.");
-                                if ui.add_enabled(!self.converting, egui::Button::new("Scan all inputs for BPM changes")).clicked() {
+                                if ui.add_enabled(!self.converting && !self.loading, egui::Button::new("Scan all inputs for BPM changes")).clicked() {
                                     self.scan_merge_inputs();
                                 }
                                 if let Some(total) = self.merge_scan_total {
@@ -762,7 +999,7 @@ impl eframe::App for App {
                         | ConversionMode::SplitDifficulties
                         | ConversionMode::Playlist => {
                             ui.horizontal(|ui| {
-                                if ui.add_enabled(!self.converting, egui::Button::new("Choose FLP / FSC...")).clicked() {
+                                if ui.add_enabled(!self.converting && !self.loading, egui::Button::new("Choose FLP / FSC...")).clicked() {
                                     self.pick_input();
                                 }
                                 ui.monospace(self.inputs.display());
@@ -784,7 +1021,7 @@ impl eframe::App for App {
                                     .show(ui, |ui| {
                                         for (i, path) in paths.iter().enumerate() {
                                             ui.horizontal(|ui| {
-                                                if ui.add_enabled(!self.converting, egui::Button::new("-").min_size(egui::vec2(20.0, 0.0))).clicked() {
+                                                if ui.add_enabled(!self.converting && !self.loading, egui::Button::new("-").min_size(egui::vec2(20.0, 0.0))).clicked() {
                                                     to_remove = Some(i);
                                                 }
                                                 let label = if i == 0 {
@@ -800,7 +1037,7 @@ impl eframe::App for App {
                             if let Some(i) = to_remove {
                                 self.remove_input(i);
                             }
-                            if ui.add_enabled(!self.converting, egui::Button::new("+ Add FLP / FSC...")).clicked() {
+                            if ui.add_enabled(!self.converting && !self.loading, egui::Button::new("+ Add FLP / FSC...")).clicked() {
                                 self.pick_input();
                             }
                         }
@@ -1140,17 +1377,9 @@ impl eframe::App for App {
                             ui.spinner();
                             ui.label(&self.progress_stage);
                         });
-                        if self.progress_total > 0 {
-                            let fraction = self.progress_done as f32 / self.progress_total as f32;
-                            ui.add(
-                                egui::ProgressBar::new(fraction)
-                                    .text(format!("{} / {} notes", self.progress_done, self.progress_total)),
-                            );
-                        } else {
-                            ui.add(egui::ProgressBar::new(0.0).animate(true));
-                        }
+                        show_progress(ui, self.progress_done, self.progress_total, self.progress_bytes, "notes");
                     }
-                    if ui.add_enabled(!self.converting, egui::Button::new("Convert")).clicked() {
+                    if ui.add_enabled(!self.converting && !self.loading, egui::Button::new("Convert")).clicked() {
                         self.start_convert();
                     }
                     if !self.status.is_empty() { ui.label(&self.status); }
@@ -1198,15 +1427,7 @@ impl eframe::App for App {
                             ui.spinner();
                             ui.label(&self.progress_stage);
                         });
-                        if self.progress_total > 0 {
-                            let fraction = self.progress_done as f32 / self.progress_total as f32;
-                            ui.add(
-                                egui::ProgressBar::new(fraction)
-                                    .text(format!("{} / {} sections", self.progress_done, self.progress_total)),
-                            );
-                        } else {
-                            ui.add(egui::ProgressBar::new(0.0).animate(true));
-                        }
+                        show_progress(ui, self.progress_done, self.progress_total, self.progress_bytes, "sections");
                     }
                     if ui.add_enabled(!self.converting, egui::Button::new("Convert")).clicked() {
                         self.start_score_convert();

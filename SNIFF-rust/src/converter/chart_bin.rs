@@ -452,6 +452,123 @@ fn write_v5(
     Ok(())
 }
 
+const STREAM_PARALLEL_MIN: usize = 16_384;
+
+pub(crate) fn weighted_section_keys(
+    section: &Section,
+    notes: &[(ChartNote, u32)],
+    keeps_sustains: bool,
+) -> Result<Vec<(u128, u64)>> {
+    let key_of = |&(ref note, copies): &(ChartNote, u32)| -> Result<(u128, u64)> {
+        let (time, sustain, _) = resolve_note_timing(
+            note,
+            section.must_hit_section,
+            section.start_time_ms,
+            section.start_tick,
+            section.ms_per_pulse,
+            section.ms_per_step,
+            section.threshold_ms,
+        );
+        let lane = note.direction
+            + if note.player {
+                PLAYER_LANE_BASE
+            } else {
+                OPPONENT_LANE_BASE
+            };
+        let sustain = if keeps_sustains { to_i32(sustain)? } else { 0 };
+        Ok((pack_key(to_i32(time)?, lane, sustain), u64::from(copies)))
+    };
+    let keys: Vec<(u128, u64)> = if notes.len() >= STREAM_PARALLEL_MIN {
+        notes.par_iter().map(key_of).collect::<Result<_>>()?
+    } else {
+        let mut keys = Vec::with_capacity(notes.len());
+        for entry in notes {
+            keys.push(key_of(entry)?);
+        }
+        keys
+    };
+    Ok(order_keys(keys))
+}
+
+const MAX_KEY_RUNS: usize = 16;
+
+fn key_position(entry: &(u128, u64)) -> i32 {
+    unpack_key(entry.0).position
+}
+
+fn sort_ties(run: &mut [(u128, u64)]) {
+    let mut start = 0;
+    while start < run.len() {
+        let position = key_position(&run[start]);
+        let mut end = start + 1;
+        while end < run.len() && key_position(&run[end]) == position {
+            end += 1;
+        }
+        let group = &mut run[start..end];
+        if !group.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+            group.sort_unstable_by_key(|entry| entry.0);
+        }
+        start = end;
+    }
+}
+
+fn merge_two(first: Vec<(u128, u64)>, second: &[(u128, u64)]) -> Vec<(u128, u64)> {
+    let mut merged = Vec::with_capacity(first.len() + second.len());
+    let (mut a, mut b) = (0, 0);
+    while a < first.len() && b < second.len() {
+        if second[b].0 < first[a].0 {
+            merged.push(second[b]);
+            b += 1;
+        } else {
+            merged.push(first[a]);
+            a += 1;
+        }
+    }
+    merged.extend_from_slice(&first[a..]);
+    merged.extend_from_slice(&second[b..]);
+    merged
+}
+
+/// Sorts keys by (position, lane, sustain). Time is monotonic in tick, so keys
+/// built from tick-ordered notes only disagree with the full order inside
+/// groups that round to the same millisecond; those groups are sorted in
+/// place and the few position-ordered runs are merged. Anything with more
+/// than `MAX_KEY_RUNS` runs falls back to a full sort.
+fn order_keys(mut keys: Vec<(u128, u64)>) -> Vec<(u128, u64)> {
+    let mut starts = vec![0usize];
+    let mut previous = match keys.first() {
+        Some(entry) => key_position(entry),
+        None => return keys,
+    };
+    for index in 1..keys.len() {
+        let position = key_position(&keys[index]);
+        if position < previous {
+            starts.push(index);
+            if starts.len() > MAX_KEY_RUNS {
+                if keys.len() >= STREAM_PARALLEL_MIN {
+                    keys.par_sort_unstable_by_key(|entry| entry.0);
+                } else {
+                    keys.sort_unstable_by_key(|entry| entry.0);
+                }
+                return keys;
+            }
+        }
+        previous = position;
+    }
+    starts.push(keys.len());
+    for bounds in starts.windows(2) {
+        sort_ties(&mut keys[bounds[0]..bounds[1]]);
+    }
+    if starts.len() == 2 {
+        return keys;
+    }
+    let mut merged = keys[starts[0]..starts[1]].to_vec();
+    for bounds in starts[1..].windows(2) {
+        merged = merge_two(merged, &keys[bounds[0]..bounds[1]]);
+    }
+    merged
+}
+
 pub(crate) struct ChartBinStream {
     version: u8,
     cells: Cells,
@@ -485,48 +602,34 @@ impl ChartBinStream {
         }
     }
 
-    pub(crate) fn push_section(
-        &mut self,
-        section: &Section,
-        notes: &[(ChartNote, u32)],
-    ) -> Result<()> {
-        let keeps_sustains = self.version >= 5;
-        let keys: Vec<(u128, u64)> = notes
-            .par_iter()
-            .map(|(note, copies)| -> Result<(u128, u64)> {
-                let (time, sustain, _) = resolve_note_timing(
-                    note,
-                    section.must_hit_section,
-                    section.start_time_ms,
-                    section.start_tick,
-                    section.ms_per_pulse,
-                    section.ms_per_step,
-                    section.threshold_ms,
-                );
-                let lane = note.direction
-                    + if note.player {
-                        PLAYER_LANE_BASE
-                    } else {
-                        OPPONENT_LANE_BASE
-                    };
-                let sustain = if keeps_sustains { to_i32(sustain)? } else { 0 };
-                Ok((pack_key(to_i32(time)?, lane, sustain), u64::from(*copies)))
-            })
-            .collect::<Result<_>>()?;
-        self.carry.extend(keys);
-        self.carry.par_sort_unstable_by_key(|entry| entry.0);
-        let Some(&(last, _)) = self.carry.last() else {
-            return Ok(());
-        };
-        let last_position = unpack_key(last).position;
-        let settled = self
-            .carry
-            .partition_point(|&(key, _)| unpack_key(key).position < last_position);
-        for &(key, copies) in &self.carry[..settled] {
+    pub(crate) fn keeps_sustains(&self) -> bool {
+        self.version >= 5
+    }
+
+    pub(crate) fn absorb(&mut self, mut keys: Vec<(u128, u64)>) {
+        if keys.is_empty() {
+            return;
+        }
+        if let Some(&(first, _)) = self.carry.first() {
+            let carry_position = unpack_key(first).position;
+            let tied = keys.partition_point(|&(key, _)| unpack_key(key).position <= carry_position);
+            if tied > 0 {
+                self.carry.extend(keys.drain(..tied));
+                self.carry.sort_unstable_by_key(|entry| entry.0);
+            }
+            if keys.is_empty() {
+                return;
+            }
+            for (key, copies) in std::mem::take(&mut self.carry) {
+                self.cells.push_many(unpack_key(key), copies);
+            }
+        }
+        let last_position = unpack_key(keys[keys.len() - 1].0).position;
+        let settled = keys.partition_point(|&(key, _)| unpack_key(key).position < last_position);
+        for &(key, copies) in &keys[..settled] {
             self.cells.push_many(unpack_key(key), copies);
         }
-        self.carry.drain(..settled);
-        Ok(())
+        self.carry = keys.split_off(settled);
     }
 
     pub(crate) fn finish(mut self, path: &Path) -> Result<u64> {
