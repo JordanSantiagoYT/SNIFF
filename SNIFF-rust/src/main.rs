@@ -42,6 +42,8 @@ struct PersistedState {
     trim_overlaps: bool,
     #[serde(default)]
     dedupe_stacked: bool,
+    #[serde(default)]
+    pipeline: u8,
 }
 
 impl Default for PersistedState {
@@ -53,6 +55,7 @@ impl Default for PersistedState {
             stream_playlist: false,
             trim_overlaps: false,
             dedupe_stacked: false,
+            pipeline: 0,
         }
     }
 }
@@ -264,6 +267,28 @@ impl PipelineInputs {
     }
 }
 
+impl PipelineInputs {
+    fn id(&self) -> u8 {
+        match self {
+            PipelineInputs::Single(_) => 0,
+            PipelineInputs::Merge(_) => 1,
+            PipelineInputs::SplitDifficulties(_) => 2,
+            PipelineInputs::Batch(_) => 3,
+            PipelineInputs::Playlist(_) => 4,
+        }
+    }
+
+    fn empty(id: u8) -> Self {
+        match id {
+            1 => PipelineInputs::Merge(Vec::new()),
+            2 => PipelineInputs::SplitDifficulties(None),
+            3 => PipelineInputs::Batch(Vec::new()),
+            4 => PipelineInputs::Playlist(None),
+            _ => PipelineInputs::Single(None),
+        }
+    }
+}
+
 impl Default for PipelineInputs {
     fn default() -> Self {
         PipelineInputs::Single(None)
@@ -321,7 +346,7 @@ impl Default for App {
             } else {
                 Direction::ToChart
             },
-            inputs: PipelineInputs::default(),
+            inputs: PipelineInputs::empty(saved.pipeline),
             output: None,
             score_input: None,
             score_output: None,
@@ -843,6 +868,7 @@ impl App {
             stream_playlist: self.stream_playlist,
             trim_overlaps: self.trim_overlaps,
             dedupe_stacked: self.dedupe_stacked,
+            pipeline: self.inputs.id(),
         });
     }
 

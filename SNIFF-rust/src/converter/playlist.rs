@@ -79,6 +79,19 @@ struct Arrangement<'a> {
 struct PatternNotes {
     channels: BTreeMap<u16, Vec<FlNote>>,
     period: u64,
+    explicit_length: bool,
+}
+
+const NO_REPEAT: u64 = 1 << 40;
+
+// An automatic length is only a guess from the last note, and FL keeps the longer length a pattern
+// had when the clip was placed, so a clip under two of those guesses is not a loop.
+fn effective_period(period: u64, explicit_length: bool, clip_length: u64) -> u64 {
+    if explicit_length || clip_length >= period * 2 {
+        period
+    } else {
+        NO_REPEAT
+    }
 }
 
 pub(crate) struct Playlist<'a> {
@@ -316,6 +329,7 @@ impl<'a> Playlist<'a> {
                 result.channels.entry(u16_at(record, 6)).or_default().push(note);
             }
         }
+        result.explicit_length = pattern.length > 0;
         let bar = u64::from(self.ppq) * 4;
         result.period = if pattern.length > 0 {
             u64::from(pattern.length)
@@ -365,7 +379,8 @@ impl<'a> Playlist<'a> {
             }
             let pattern = &cache[&clip.pattern];
             for (&channel, notes) in pattern.channels.iter().filter(|(&c, _)| wanted(c)) {
-                Self::expand_clip(clip, notes, pattern.period, out.entry(channel).or_default())?;
+                let period = effective_period(pattern.period, pattern.explicit_length, u64::from(clip.length));
+                Self::expand_clip(clip, notes, period, out.entry(channel).or_default())?;
             }
         }
         Ok(out)
@@ -753,7 +768,7 @@ mod tests {
             item[0..4].copy_from_slice(&1000u32.to_le_bytes());
             item[4..6].copy_from_slice(&20480u16.to_le_bytes());
             item[6..8].copy_from_slice(&20481u16.to_le_bytes());
-            item[8..12].copy_from_slice(&389u32.to_le_bytes());
+            item[8..12].copy_from_slice(&800u32.to_le_bytes());
             item[12..14].copy_from_slice(&497u16.to_le_bytes());
             item[24..28].copy_from_slice(&(-1i32).to_le_bytes());
 
@@ -777,12 +792,20 @@ mod tests {
             preset.channel_roles = vec![(5, ChannelRole::Sniff)];
             let notes = playlist.flatten(&preset).unwrap();
             let spans: Vec<_> = notes.iter().map(|n| (n.position, n.length)).collect();
-            assert_eq!(spans, [(1000, 10), (1384, 5)]);
+            assert_eq!(spans, [(1000, 10), (1384, 10), (1768, 10)]);
 
             preset.channel_roles = vec![(5, ChannelRole::Bf)];
             let notes = playlist.flatten(&preset).unwrap();
             let marker = notes.last().unwrap();
             assert_eq!((marker.position, marker.key), (768, PITCH_MUST_HIT_TRUE));
+
+            let mut short = original.clone();
+            let item_at = short.windows(item.len()).position(|w| w == item).unwrap();
+            short[item_at + 8..item_at + 12].copy_from_slice(&389u32.to_le_bytes());
+            preset.channel_roles = vec![(5, ChannelRole::Sniff)];
+            let notes = Playlist::parse(&short).unwrap().flatten(&preset).unwrap();
+            assert_eq!(notes.len(), 1);
+            preset.channel_roles = vec![(5, ChannelRole::Bf)];
 
             let flags_at = file.windows(item.len()).position(|w| w == item).unwrap() + 18;
             file[flags_at..flags_at + 2].copy_from_slice(&CLIP_MUTED.to_le_bytes());

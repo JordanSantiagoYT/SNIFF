@@ -12,7 +12,7 @@ use num_format::{Locale, ToFormattedString};
 use rayon::prelude::*;
 use serde::Serialize;
 
-use super::{pick_lane, pitch_homes, shuffled_homes, taken, Owner, Playlist, CLIP_MUTED};
+use super::{effective_period, pick_lane, pitch_homes, shuffled_homes, taken, Owner, Playlist, CLIP_MUTED};
 use crate::converter::{
     chart_bin::{weighted_section_keys, ChartBinStream},
     chart::{
@@ -139,6 +139,7 @@ const SLICES_PER_GROUP: usize = 64;
 
 struct PreparedPattern {
     period: u64,
+    explicit_length: bool,
     notes: [Vec<Weighted>; 3],
     prefix: [Vec<u64>; 3],
     markers: Vec<Weighted>,
@@ -190,6 +191,7 @@ impl PreparedPattern {
             .collect();
         Ok(Self {
             period: source.period,
+            explicit_length: source.explicit_length,
             notes,
             prefix,
             markers,
@@ -199,6 +201,10 @@ impl PreparedPattern {
 
     fn is_empty(&self) -> bool {
         self.notes.iter().all(Vec::is_empty)
+    }
+
+    fn period_for(&self, clip: &TimelineClip) -> u64 {
+        effective_period(self.period, self.explicit_length, clip.length())
     }
 }
 
@@ -338,7 +344,7 @@ fn last_note_position(pattern: &PreparedPattern, clip: &TimelineClip) -> Option<
             continue;
         }
         for (repeat_start, low, high) in
-            repeats(clip, pattern.period, clip.position, clip.end()).rev()
+            repeats(clip, pattern.period_for(clip), clip.position, clip.end()).rev()
         {
             if let Some(weighted) = window_slice(notes, low, high).last() {
                 best = best.max(Some(timeline_position(clip, repeat_start, &weighted.note)));
@@ -357,7 +363,7 @@ fn expand_into(
     end: u64,
     out: &mut Vec<Weighted>,
 ) -> Result<()> {
-    for (repeat_start, low, high) in repeats(clip, pattern.period, start, end) {
+    for (repeat_start, low, high) in repeats(clip, pattern.period_for(clip), start, end) {
         for weighted in window_slice(&pattern.notes[slot], low, high) {
             let note = &weighted.note;
             let local = repeat_start + u64::from(note.position);
@@ -378,7 +384,7 @@ fn expand_into(
 }
 
 fn count_in(pattern: &PreparedPattern, slot: usize, clip: &TimelineClip, start: u64, end: u64) -> usize {
-    repeats(clip, pattern.period, start, end)
+    repeats(clip, pattern.period_for(clip), start, end)
         .map(|(_, low, high)| {
             let (from, to) = window_range(&pattern.notes[slot], low, high);
             (pattern.prefix[slot][to] - pattern.prefix[slot][from]) as usize
@@ -750,7 +756,7 @@ pub(super) fn playlist_info(
         total: total_bytes,
     });
 
-    let mut patterns: HashMap<u16, (u64, BTreeMap<u16, ChannelWindows>)> = HashMap::new();
+    let mut patterns: HashMap<u16, (u64, bool, BTreeMap<u16, ChannelWindows>)> = HashMap::new();
     let mut totals: BTreeMap<u16, (usize, usize)> = BTreeMap::new();
     for clip in &playlist.clips {
         let muted = clip.flags & CLIP_MUTED != 0 || playlist.muted_tracks.contains(&clip.track);
@@ -772,14 +778,14 @@ pub(super) fn playlist_info(
                     (channel, ChannelWindows { notes, bpm_markers })
                 })
                 .collect();
-            patterns.insert(clip.pattern, (source.period, channels));
+            patterns.insert(clip.pattern, (source.period, source.explicit_length, channels));
             counted_bytes += payload_bytes(playlist, clip.pattern);
             progress(Progress::Bytes {
                 done: counted_bytes,
                 total: total_bytes,
             });
         }
-        let (period, channels) = &patterns[&clip.pattern];
+        let (period, explicit_length, channels) = &patterns[&clip.pattern];
         let window_start = u64::from(clip.start_offset);
         let timeline = TimelineClip {
             position: u64::from(clip.position),
@@ -789,7 +795,12 @@ pub(super) fn playlist_info(
         };
         for (channel, windows) in channels {
             let entry = totals.entry(*channel).or_default();
-            for (_, low, high) in repeats(&timeline, *period, timeline.position, timeline.end()) {
+            for (_, low, high) in repeats(
+                &timeline,
+                effective_period(*period, *explicit_length, timeline.length()),
+                timeline.position,
+                timeline.end(),
+            ) {
                 entry.0 += window_slice(&windows.notes, low, high).len();
                 entry.1 += window_slice(&windows.bpm_markers, low, high).len();
             }
@@ -954,7 +965,7 @@ pub fn convert_playlist_streaming(
 
     for clip in &clips {
         let pattern = &patterns[&clip.pattern];
-        for (repeat_start, low, high) in repeats(clip, pattern.period, clip.position, clip.end()) {
+        for (repeat_start, low, high) in repeats(clip, pattern.period_for(clip), clip.position, clip.end()) {
             for weighted in window_slice(&pattern.markers, low, high) {
                 let note = &weighted.note;
                 let position = u32::try_from(timeline_position(clip, repeat_start, note))
@@ -1023,7 +1034,7 @@ pub fn convert_playlist_streaming(
         for clip in &sweep.clips {
             let pattern = &patterns[&clip.pattern];
             for slot in [BF, OPP] {
-                for (_, low, high) in repeats(clip, pattern.period, clip.position, clip.end()) {
+                for (_, low, high) in repeats(clip, pattern.period_for(clip), clip.position, clip.end()) {
                     let slice = window_slice(&pattern.notes[slot], low, high);
                     if slice.len() == pattern.notes[slot].len() {
                         used.extend(&pattern.pitches[slot]);

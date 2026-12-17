@@ -1,0 +1,61 @@
+name: Cross-platform SNIFF Rust compilation
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: sniff-linux-x86_64
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: sniff-windows-x86_64
+            ext: ".exe"
+          - os: macos-13
+            target: x86_64-apple-darwin
+            artifact_name: sniff-macos-intel
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_name: sniff-macos-apple-silicon
+            ext: ""
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust target
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: SNIFF-rust
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        working-directory: SNIFF-rust
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Upload compiled binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: SNIFF-rust/target/${{ matrix.target }}/release/sniff-rust${{ matrix.ext }}
