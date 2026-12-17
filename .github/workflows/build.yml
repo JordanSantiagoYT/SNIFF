@@ -25,7 +25,7 @@ jobs:
             toolchain: stable
             artifact_name: sniff-windows-x86_64
             ext: ".exe"
-          - os: macos-13
+          - os: macos-15
             target: x86_64-apple-darwin
             toolchain: "1.77.0"
             artifact_name: sniff-macos-intel
