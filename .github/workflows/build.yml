@@ -27,12 +27,12 @@ jobs:
             ext: ".exe"
           - os: macos-15
             target: x86_64-apple-darwin
-            toolchain: "1.77.0"
+            toolchain: "1.78.0"
             artifact_name: sniff-macos-intel
             ext: ""
           - os: macos-latest
             target: aarch64-apple-darwin
-            toolchain: "1.77.0"
+            toolchain: "1.78.0"
             artifact_name: sniff-macos-apple-silicon
             ext: ""
 
