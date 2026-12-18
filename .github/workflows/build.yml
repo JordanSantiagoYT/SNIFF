@@ -17,22 +17,18 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            toolchain: stable
             artifact_name: sniff-linux-x86_64
             ext: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            toolchain: stable
             artifact_name: sniff-windows-x86_64
             ext: ".exe"
           - os: macos-15
             target: x86_64-apple-darwin
-            toolchain: "1.78.0"
             artifact_name: sniff-macos-intel
             ext: ""
           - os: macos-latest
             target: aarch64-apple-darwin
-            toolchain: "1.78.0"
             artifact_name: sniff-macos-apple-silicon
             ext: ""
 
@@ -44,8 +40,7 @@ jobs:
 
       - name: Install Rust target
         run: |
-          rustup toolchain install ${{ matrix.toolchain }} --target ${{ matrix.target }}
-          rustup default ${{ matrix.toolchain }}
+          rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
