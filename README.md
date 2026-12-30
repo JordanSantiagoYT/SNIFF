@@ -5,7 +5,7 @@ A tool that convert charts made with FL Studio (FLP/FSC) to chart .json files us
 There are two implementations here, which produce near byte-identical output:
 
 * `SNIFF-rust/`: The faster engine. A Rust port of the original SNIFF that is MUCH faster. Can export a chart with 40 million notes in just 2 seconds, which is over 90 times faster than the original SNIFF, and it can handle significantly larger projects than before.
-* `SNIFF.sln`: The original product. Works with C#, and is the basic interpretation of SNIFF.
+* `SNIFF.sln`: The original product. Works with C#, and is the basic interpretation of SNIFF. (also outdated now, the rust version is better)
 
 To compile the Rust product:
 1. [Install Rust if you haven't.](https://rust-lang.org/tools/install/)
