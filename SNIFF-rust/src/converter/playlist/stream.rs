@@ -22,8 +22,9 @@ use crate::converter::{
     flp::{
         FlNote, PITCH_ALT_ANIM, PITCH_BPM_CHANGE, PITCH_MUST_HIT_FALSE, PITCH_MUST_HIT_TRUE,
     },
+    thr::ThrWriter,
     types::{
-        ChannelInfo, ChannelRole, ConversionPreset, PlaylistInfo, Progress, Side, Stats,
+        ChannelInfo, ChannelRole, ConversionPreset, OutputFormat, PlaylistInfo, Progress, Side, Stats,
         PROGRESS_BATCH,
     },
 };
@@ -1088,10 +1089,14 @@ pub fn convert_playlist_streaming(
 
     let bin_version = preset.output_format.bin_version();
     let mut bin = bin_version.map(|version| ChartBinStream::new(version, &sections));
-    progress(Progress::Stage(if bin.is_some() {
-        "Writing Chart.bin"
-    } else {
-        "Writing chart JSON"
+    let mut thr = match preset.output_format {
+        OutputFormat::Thr => Some(ThrWriter::create(output, precision)?),
+        _ => None,
+    };
+    progress(Progress::Stage(match preset.output_format {
+        OutputFormat::Json => "Writing chart JSON",
+        OutputFormat::Thr => "Writing THR",
+        _ => "Writing Chart.bin",
     }));
     let mut sniff_notes: Vec<Weighted> = Vec::new();
     let mut bf_notes: Vec<Weighted> = Vec::new();
@@ -1146,6 +1151,17 @@ pub fn convert_playlist_streaming(
                 )?;
                 pending_notes = 0;
             }
+        } else if let Some(writer) = thr.as_mut() {
+            let chart_notes = chart_pairs(
+                &combined,
+                section,
+                &pitch_lookup,
+                preset.alt_marker_pitch,
+                options.dedupe_stacked,
+                true,
+            );
+            writer.push_section(section, &chart_notes)?;
+            total_written = writer.total();
         } else {
             let chart_notes = chart_pairs(
                 &combined,
@@ -1225,6 +1241,21 @@ pub fn convert_playlist_streaming(
         bin_notes = Some(builder.finish(&path)?);
         files_written = 1;
     }
+    if let Some(writer) = thr.take() {
+        writer.finish(&SongMetadata {
+            song: &song,
+            bpm: round_num(sections[0].chart_bpm, BPM_SPEED_PRECISION),
+            speed: round_num(speed, BPM_SPEED_PRECISION),
+            needs_voices: preset.needs_voices,
+            player1: &preset.player1,
+            player2: &preset.player2,
+            gf_version: &preset.gf_version,
+            song_creator: &preset.song_creator,
+            stage: &preset.stage,
+            valid_score: true,
+        })?;
+        files_written = 1;
+    }
     progress(Progress::Notes {
         done: total_raw_notes,
         total: total_raw_notes,
@@ -1252,6 +1283,10 @@ pub fn convert_playlist_streaming(
                 " Note: IUTK v{version} stores no sustains, BPM changes or camera focus."
             ));
         }
+    } else if preset.output_format == OutputFormat::Thr {
+        if split_threshold.is_some() || preset.split_metadata {
+            warnings.push_str(" Note: split options do not apply to THR output.");
+        }
     } else if preset.pretty_json {
         warnings.push_str(" Note: pretty print is not supported in streaming mode.");
     }
@@ -1260,7 +1295,7 @@ pub fn convert_playlist_streaming(
         notes: bin_notes.unwrap_or(total_written).to_formatted_string(&Locale::en),
         sections: section_count.to_formatted_string(&Locale::en),
         time: started.elapsed().as_micros() as f64 / 1000.0,
-        files: if preset.split_metadata && bin_version.is_none() {
+        files: if preset.split_metadata && preset.output_format == OutputFormat::Json {
             files_written * 2
         } else {
             files_written

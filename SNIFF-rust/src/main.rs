@@ -951,7 +951,7 @@ impl eframe::App for App {
 
             // --- Direction strip ---
             ui.horizontal(|ui| {
-                if ui.selectable_label(self.direction == Direction::ToChart, "FLP / FSC -> Chart JSON").clicked() {
+                if ui.selectable_label(self.direction == Direction::ToChart, "FLP / FSC -> Chart").clicked() {
                     self.direction = Direction::ToChart;
                 }
                 if ui.selectable_label(self.direction == Direction::ToScore, "Chart JSON -> FSC").clicked() {
@@ -996,7 +996,7 @@ impl eframe::App for App {
                         });
                         match self.inputs.mode() {
                             ConversionMode::Single => {
-                                ui.label("One input, one chart JSON.");
+                                ui.label("One input, one chart file.");
                             }
                             ConversionMode::Merge => {
                                 ui.label("Multiple FLPs merged onto a single shared timeline. All inputs must share the same BPM layout and pattern structure.");
@@ -1134,23 +1134,20 @@ impl eframe::App for App {
                     }
                     ui.horizontal(|ui| {
                         let is_batch = matches!(self.inputs, PipelineInputs::Batch(_));
-                        let is_bin = self.preset.output_format != converter::OutputFormat::Json;
-                        let out_label = match (is_batch, is_bin) {
-                            (true, _) => "Output folder...",
-                            (false, true) => "Output Chart.bin...",
-                            (false, false) => "Output JSON...",
+                        let (file_label, filter_name, file_name) = match self.preset.output_format {
+                            converter::OutputFormat::Json => ("Output JSON...", "JSON", "chart.json"),
+                            converter::OutputFormat::Thr => ("Output THR...", "Threadripper chart", "chart.thr"),
+                            _ => ("Output Chart.bin...", "Chart binary", "Chart.bin"),
                         };
+                        let out_label = if is_batch { "Output folder..." } else { file_label };
                         if ui.add_enabled(!self.converting, egui::Button::new(out_label)).clicked() {
                             if is_batch {
                                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
                                     self.output = Some(path);
                                 }
                             } else if let Some(path) = rfd::FileDialog::new()
-                                .add_filter(
-                                    if is_bin { "Chart binary" } else { "JSON" },
-                                    &[self.preset.output_format.extension()],
-                                )
-                                .set_file_name(if is_bin { "Chart.bin" } else { "chart.json" })
+                                .add_filter(filter_name, &[self.preset.output_format.extension()])
+                                .set_file_name(file_name)
                                 .save_file()
                             {
                                 self.output = Some(path);
@@ -1230,6 +1227,7 @@ impl eframe::App for App {
                             ("IUTK v5",   converter::OutputFormat::ChartBin),
                             ("IUTK v4",   converter::OutputFormat::ChartBinV4),
                             ("IUTK v3",   converter::OutputFormat::ChartBinV3),
+                            ("THR",       converter::OutputFormat::Thr),
                         ] {
                             if ui.selectable_label(self.preset.output_format == format, label).clicked()
                                 && self.preset.output_format != format

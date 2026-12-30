@@ -243,6 +243,11 @@ pub(crate) fn resolve_note_timing(
     (time, sustain, data)
 }
 
+/// The section-wide `alt` flag only reaches player notes; portamento marks any single note.
+pub(crate) fn is_alt_animation(note: &ChartNote, alt: bool) -> bool {
+    (alt && note.player) || note.portamento
+}
+
 /// Converts one raw `ChartNote` into its final `NoteJson` representation.
 /// Shared by both the sequential and parallel write paths so they can't drift.
 ///
@@ -273,11 +278,7 @@ pub(crate) fn build_note_json(
     );
     let time = round_num(raw_time, precision);
 
-    // Portamento on the note acts as a per-note Alt Animation flag, same as
-    // the section-level `alt` (set by alt_marker_pitch) but scoped to this
-    // single note. Either source triggers the type string. Opponent notes
-    // never receive Alt Animation.
-    let note_type: &'static str = if (alt && note.player) || note.portamento {
+    let note_type: &'static str = if is_alt_animation(&note, alt) {
         "Alt Animation"
     } else {
         ""

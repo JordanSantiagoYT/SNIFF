@@ -15,6 +15,7 @@ dirs = "5"
 simd-json = { version = "0.14", features = ["serde_impl"] }
 clap = { version = "4", features = ["derive"] }
 memmap2 = "0.9"
+zip = { version = "2", default-features = false, features = ["deflate", "zstd"] }
 
 [profile.release]
 lto = "fat"

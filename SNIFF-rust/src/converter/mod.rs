@@ -17,6 +17,7 @@ mod fsc_export;
 mod inspect;
 mod pipeline;
 mod playlist;
+mod thr;
 mod types;
 
 // Re-export everything main.rs references directly.

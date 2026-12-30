@@ -13,8 +13,7 @@
 // mustHitSection flips which data range is BF vs opponent, exactly as in the
 // forward direction.
 //
-// BPM is read from song.bpm in the chart JSON — no user input needed.
-// Sustain lengths in ms are converted back to ticks using that BPM and PPQ=96.
+// BPM starts at song.bpm and follows each section's changeBPM — no user input needed.
 
 use std::{
     fs,
@@ -89,7 +88,7 @@ struct SectionData {
     #[serde(default)]
     must_hit_section: bool,
     /// Present and true when this section carries a BPM change.
-    #[serde(default)]
+    #[serde(default, rename = "changeBPM")]
     change_bpm: bool,
     /// The new BPM value when change_bpm is true. Ignored otherwise.
     #[serde(default)]
@@ -106,6 +105,57 @@ struct SectionData {
 /// each field to f64 manually so both representations are accepted.
 #[derive(Deserialize)]
 struct NoteEntry(Vec<simd_json::OwnedValue>);
+
+struct Tempo {
+    start_ms: f64,
+    start_tick: u32,
+    bpm: f64,
+}
+
+impl Tempo {
+    // The chart builder treats the first step of a hold as the tap head and drops it.
+    fn step_ms(&self) -> f64 {
+        15_000.0 / self.bpm
+    }
+
+    fn ticks_in(&self, ms: f64) -> u32 {
+        (ms * self.bpm * FSC_PPQ as f64 / 60_000.0).round() as u32
+    }
+
+    fn tick_at(&self, ms: f64) -> u32 {
+        let offset = (ms - self.start_ms) * self.bpm * FSC_PPQ as f64 / 60_000.0;
+        (f64::from(self.start_tick) + offset).round() as u32
+    }
+}
+
+fn tempo_map(initial_bpm: f64, sections: &[SectionData]) -> Vec<Tempo> {
+    let section_ticks = u32::from(FSC_PPQ) * 4;
+    let mut tempos = vec![Tempo {
+        start_ms: 0.0,
+        start_tick: 0,
+        bpm: initial_bpm,
+    }];
+    let mut bpm = initial_bpm;
+    let mut start_ms = 0.0;
+    for (index, section) in sections.iter().enumerate() {
+        if section.change_bpm && section.bpm > 0.0 && section.bpm != bpm {
+            bpm = section.bpm;
+            tempos.push(Tempo {
+                start_ms,
+                start_tick: index as u32 * section_ticks,
+                bpm,
+            });
+        }
+        start_ms += 4.0 * 60_000.0 / bpm;
+    }
+    tempos
+}
+
+/// The tolerance keeps a note rounded to just before a tempo change on the new side of it.
+fn tempo_at(tempos: &[Tempo], ms: f64) -> &Tempo {
+    let after = tempos.partition_point(|tempo| tempo.start_ms <= ms + 0.001);
+    &tempos[after.saturating_sub(1)]
+}
 
 // ---------------------------------------------------------------------------
 // Public entry point
@@ -134,13 +184,12 @@ pub fn convert_json_to_fsc(
         bail!("chart JSON has invalid BPM: {bpm}");
     }
 
-    // ms -> ticks: ticks = ms * (BPM * PPQ) / 60_000
-    let ms_to_ticks = |ms: f64| -> u32 { ((ms * bpm * FSC_PPQ as f64) / 60_000.0).round() as u32 };
-
     progress(Progress::Stage("Converting notes to FSC records"));
     let sections = &chart.song.notes;
     let total_sections = sections.len();
     let mut records: Vec<[u8; 24]> = Vec::new();
+
+    let tempos = tempo_map(bpm, sections);
 
     // Marker state carried forward across sections, matching the original
     // SNIFF JSONtoFL section loop exactly.
@@ -235,13 +284,14 @@ pub fn convert_json_to_fsc(
                 *OPP_PITCHES.get(direction as usize).unwrap_or(&60)
             };
 
-            let position = ms_to_ticks(strum_ms);
+            let tempo = tempo_at(&tempos, strum_ms);
+            let position = tempo.tick_at(strum_ms);
             // Sustain in ms -> ticks. A zero sustain writes length=0.
             // Velocity is set to 0x3F (63, just under 50%) for sustain notes
             // so FL Studio's force-sustain detection treats them correctly,
             // matching the original SNIFF's MakeNote behavior.
             let (length, velocity) = if sustain_ms > 0.0 {
-                (ms_to_ticks(sustain_ms), 0x3F_u8)
+                (tempo.ticks_in(sustain_ms + tempo.step_ms()), 0x3F_u8)
             } else {
                 (0, DEFAULT_VELOCITY)
             };

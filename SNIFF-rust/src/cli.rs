@@ -85,6 +85,10 @@ pub struct Cli {
     #[arg(long, value_name = "BPM")]
     pub bpm: Option<f64>,
 
+    /// New BPM for each BPM-change marker, in timeline order, e.g. 180,200.
+    #[arg(long, value_name = "BPM,...", value_delimiter = ',')]
+    pub bpm_changes: Vec<f64>,
+
     /// BPM multiplier applied on top of the base BPM. Default: 1.0.
     #[arg(long, value_name = "MULT")]
     pub mult: Option<f64>,
@@ -133,6 +137,11 @@ pub struct Cli {
     /// instead of chart JSON. Split options are ignored.
     #[arg(long, value_name = "VERSION", value_parser = clap::value_parser!(u8).range(3..=5))]
     pub bin: Option<u8>,
+
+    /// Write a Threadripper Engine .thr chart instead of chart JSON.
+    /// Split options are ignored.
+    #[arg(long, conflicts_with = "bin")]
+    pub thr: bool,
 
     /// Experimental: convert playlist mode one section at a time instead of
     /// expanding every clip into memory first. Playlist mode only.
@@ -360,6 +369,7 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
     if let Some(b) = cli.bpm {
         preset.base_bpm_override = Some(b);
     }
+    preset.bpm_changes.clone_from(&cli.bpm_changes);
     if let Some(m) = cli.mult {
         preset.bpm_multiplier = m;
     }
@@ -381,6 +391,10 @@ fn run_to_chart(cli: &Cli) -> anyhow::Result<()> {
             4 => OutputFormat::ChartBinV4,
             _ => OutputFormat::ChartBin,
         };
+    }
+
+    if cli.thr {
+        preset.output_format = OutputFormat::Thr;
     }
 
     preset.skip_muted = !cli.include_muted;

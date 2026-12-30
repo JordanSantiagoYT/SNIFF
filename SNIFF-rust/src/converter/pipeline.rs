@@ -34,7 +34,8 @@ use super::{
     },
     inspect::{find_difficulty_patterns, inspect},
     playlist::Playlist,
-    types::{ConversionMode, ConversionPreset, Progress, Stats, PROGRESS_BATCH},
+    thr::ThrWriter,
+    types::{ConversionMode, ConversionPreset, OutputFormat, Progress, Stats, PROGRESS_BATCH},
 };
 
 // ---------------------------------------------------------------------------
@@ -586,6 +587,52 @@ fn convert_chart(
                 total: notes_to_write,
             });
         }
+    }
+
+    if preset.output_format == OutputFormat::Thr {
+        progress(Progress::Stage("Writing THR"));
+        let stem = output
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("chart");
+        let ext = output.extension().and_then(|s| s.to_str()).unwrap_or("thr");
+        let path = output.with_file_name(format!("{stem}{difficulty_suffix}.{ext}"));
+        let metadata = SongMetadata {
+            song,
+            bpm: round_num(
+                sections.first().map_or(chart_bpm, |s| s.chart_bpm),
+                BPM_SPEED_PRECISION,
+            ),
+            speed: round_num(speed, BPM_SPEED_PRECISION),
+            needs_voices: preset.needs_voices,
+            player1: &preset.player1,
+            player2: &preset.player2,
+            gf_version: &preset.gf_version,
+            song_creator: &preset.song_creator,
+            stage: &preset.stage,
+            valid_score: true,
+        };
+        let mut writer = ThrWriter::create(&path, precision)?;
+        for chunk in sections.chunks_mut(PARALLEL_RENDER_CHUNK) {
+            writer.push_sections(chunk)?;
+            progress(Progress::Notes {
+                done: writer.total() as usize,
+                total: notes_to_write,
+            });
+        }
+        let written = writer.finish(&metadata)?;
+        let warnings = if split_threshold.is_some() || preset.split_metadata {
+            " Note: split options do not apply to THR output.".to_owned()
+        } else {
+            String::new()
+        };
+        return Ok(Stats {
+            notes: written.to_formatted_string(&Locale::en),
+            sections: section_count.to_formatted_string(&Locale::en),
+            time: 0.0,
+            files: 1,
+            warnings,
+        });
     }
 
     // -----------------------------------------------------------------

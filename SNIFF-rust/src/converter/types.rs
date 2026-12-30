@@ -92,6 +92,7 @@ pub enum OutputFormat {
     ChartBin,
     ChartBinV4,
     ChartBinV3,
+    Thr,
 }
 
 impl OutputFormat {
@@ -99,12 +100,13 @@ impl OutputFormat {
         match self {
             OutputFormat::Json => "json",
             OutputFormat::ChartBin | OutputFormat::ChartBinV4 | OutputFormat::ChartBinV3 => "bin",
+            OutputFormat::Thr => "thr",
         }
     }
 
     pub fn bin_version(self) -> Option<u8> {
         match self {
-            OutputFormat::Json => None,
+            OutputFormat::Json | OutputFormat::Thr => None,
             OutputFormat::ChartBin => Some(5),
             OutputFormat::ChartBinV4 => Some(4),
             OutputFormat::ChartBinV3 => Some(3),
